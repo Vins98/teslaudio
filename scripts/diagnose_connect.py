@@ -60,9 +60,10 @@ def zeroconf_probe(port, path):
                 payload = response.read(16384)
                 obj = json.loads(payload)
                 if isinstance(obj, dict) and (
-                    "deviceID" in obj or "remoteName" in obj or "publicKey" in obj
+                    obj.get("brandDisplayName") == "Soloist" or
+                    (obj.get("deviceID") and ("publicKey" in obj or "remoteName" in obj))
                 ):
-                    return {"port": port, "path": path, "remoteName": obj.get("remoteName"),
+                    return {"port": port, "path": path, "remoteName": obj.get("remoteName"), "brandDisplayName": obj.get("brandDisplayName"),
                             "status": obj.get("status"), "response_keys": sorted(obj.keys())}
         except (OSError, ValueError, urllib.error.HTTPError, json.JSONDecodeError):
             continue
@@ -104,15 +105,15 @@ def main():
     for port in ports:
         if port in (8080,9090):
             continue
-        for path in ("", "spotifyConnect", "zeroconf"):
+        for path in ("zc", "", "spotifyConnect", "zeroconf"):
             found=zeroconf_probe(port,path)
             if found:
                 candidates.append(found)
                 break
     if candidates:
         for record in candidates:
-            print("  FOUND: port=%s path=/%s remoteName=%r status=%r keys=%s" %
-                  (record["port"],record["path"],record["remoteName"],record["status"],
+            print("  FOUND: port=%s path=/%s remoteName=%r brand=%r status=%r keys=%s" %
+                  (record["port"],record["path"],record["remoteName"],record["brandDisplayName"],record["status"],
                    ",".join(record["response_keys"])))
     else:
         print("  No validated endpoint with common paths; a custom CPath may still exist.")
