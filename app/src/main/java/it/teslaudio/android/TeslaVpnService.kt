@@ -1,6 +1,7 @@
 package it.teslaudio.android
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -60,11 +61,29 @@ class TeslaVpnService : VpnService() {
         }
         if (intent?.action != ACTION_START) return START_NOT_STICKY
 
-        // Android 14+ needs foreground service type configured in the manifest.
+        // Notification opens the app; the Stop action asks for confirmation
+        // inside MainActivity. It never directly kills playback from a tap.
+        val openIntent=Intent(this,MainActivity::class.java).apply {
+            action=Intent.ACTION_MAIN
+            flags=Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val confirmStopIntent=Intent(this,MainActivity::class.java).apply {
+            action=MainActivity.ACTION_CONFIRM_STOP
+            flags=Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPending=PendingIntent.getActivity(this,101,openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val stopPending=PendingIntent.getActivity(this,102,confirmStopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Teslaudio — Rete locale")
-            .setContentText("Connessione rootless attiva · 6.6.6.6")
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentText("Spotify Connect e streaming · 6.6.6.6:8080")
+            .setStyle(Notification.BigTextStyle().bigText(
+                "Teslaudio è attivo sulla rete locale. Tocca per aprire l'app oppure Arresta per confermare la chiusura del servizio."))
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(openPending)
+            .addAction(Notification.Action.Builder(
+                android.R.drawable.ic_media_pause,"Arresta",stopPending).build())
             .setOngoing(true)
             .build()
         startForeground(42, notification)
