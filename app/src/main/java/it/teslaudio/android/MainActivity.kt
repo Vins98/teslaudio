@@ -68,6 +68,7 @@ class MainActivity: Activity() {
     private lateinit var settingsTab:Button
     private lateinit var termuxTab:Button
     private lateinit var termuxPermissionHint:TextView
+    private var allowAutomationsToggle:CheckBox?=null
     private var selectedPage=0
     private val termuxSetupCommand = """
         mkdir -p ~/.termux
@@ -307,6 +308,7 @@ class MainActivity: Activity() {
             setTextColor(Color.WHITE)
             isChecked=prefs.getBoolean("automation_enabled",false)
         }
+        allowAutomationsToggle=allowAutomations
         automationCard.addView(allowAutomations)
         allowAutomations.setOnCheckedChangeListener{_,checked->
             prefs.edit().putBoolean("automation_enabled",checked).apply()
@@ -843,7 +845,7 @@ class MainActivity: Activity() {
                 .setMessage("Le scorciatoie e le app esterne (Tasker, Routine) potranno avviare e arrestare Teslaudio senza chiedere conferma ogni volta. Questa autorizzazione è disattivabile in Impostazioni → Automazioni.")
                 .setPositiveButton("Abilita"){_,_->
                     prefs.edit().putBoolean("automation_enabled",true).apply()
-                    // Refresh the settings toggle when revisiting the activity.
+                    allowAutomationsToggle?.isChecked=true
                     dispatchAutomationAction(requestedAction)
                 }
                 .setNegativeButton("Annulla",null)
