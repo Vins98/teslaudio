@@ -51,6 +51,7 @@ class MainActivity: Activity() {
     private var progressServer:TeslaProgress?=null
     private val progressLines=ArrayDeque<String>()
     private lateinit var networkLabel:TextView
+    private lateinit var discoveryLabel:TextView
     private lateinit var termuxLabel:TextView
     private lateinit var optionalWarning:TextView
     private lateinit var homeClientWarning:TextView
@@ -156,10 +157,12 @@ class MainActivity: Activity() {
         connection.addView(label("CONNESSIONE",12f,accent,true));gap(connection,14)
         termuxLabel=label("Termux · Verifica in corso",14f)
         networkLabel=label("Wi-Fi / hotspot · Verifica in corso",14f)
+        discoveryLabel=label("Spotify Connect · Discovery in attesa",13f,muted)
         installLabel=label("Backend · Da installare",14f)
         connection.addView(termuxLabel);gap(connection,11)
         connection.addView(networkLabel);gap(connection,11)
-        connection.addView(installLabel)
+        connection.addView(installLabel);gap(connection,11)
+        connection.addView(discoveryLabel)
         gap(connection,16)
         val networkButtons=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         val wifiSettings=button("Apri rete Wi-Fi")
@@ -436,6 +439,15 @@ class MainActivity: Activity() {
         optionalWarning.visibility=if(vault.read("client").isBlank())View.VISIBLE else View.GONE
         homeClientWarning.visibility=optionalWarning.visibility
         updateNetwork()
+        val discovery=getSharedPreferences(TeslaVpnService.PREF,MODE_PRIVATE)
+        val multicast=discovery.getBoolean("multicast_lock",false)
+        val multicastError=discovery.getString("multicast_error","").orEmpty()
+        discoveryLabel.text=when {
+            multicast -> "● Discovery Wi-Fi · Ricezione multicast abilitata (sperimentale)"
+            multicastError.isNotBlank() -> "○ Discovery Wi-Fi · Errore MulticastLock: $multicastError"
+            else -> "○ Discovery Wi-Fi · Servizio non attivo"
+        }
+        discoveryLabel.setTextColor(if(multicast)accent else muted)
         val install=prefs.getBoolean("installed",false)
         installLabel.text=if(install)"● Backend · Configurato" else "○ Backend · Prima installazione necessaria"
         installLabel.setTextColor(if(install)accent else muted)
