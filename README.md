@@ -1,3 +1,9 @@
+## Avvio/arresto controllato (Android)
+
+La Home usa quattro stati espliciti: `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`. Il pulsante Avvia è abilitato solo a backend fermo e Arresta solo quando il backend è attivo. Entrambi sono disabilitati durante transizioni e non è possibile lanciare richieste duplicate.
+
+**Arresta Teslaudio** usa `proot-distro ps` per trovare le sole sessioni Debian avviate con `/root/teslaudio/scripts/run.sh` e invoca `proot-distro kill --signal TERM PID`. Se la sessione non scompare, prova `KILL` **soltanto sul medesimo PID**. Non usa `proot-distro kill debian`, che interromperebbe anche altre sessioni Debian create dall'utente. Il comando termina e torna a Termux automaticamente, senza dover inviare manualmente `exit`. Questo arresta il processo proot gestito da Teslaudio e i suoi figli, non force-stoppa l'intera app Termux o eventuali altre sue sessioni. Verifica sia la conferma del comando Termux sia la scomparsa dell'endpoint HTTP `/health`; se mancano, mostra un errore diagnosticabile anziché restare indefinitamente in attesa.
+
 ## Spotify Connect su hotspot Samsung — bridge diretto (beta)
 
 Nel firmware Samsung, una registrazione `NsdManager` corretta non garantisce annunci mDNS su `swlan0`: questa interfaccia è downstream tethering e potrebbe non essere un normale Android `Network`. Il controller ora preferisce un bridge specifico per hotspot quando `swlan0` (o altra interfaccia AP riconosciuta) possiede un IPv4.
