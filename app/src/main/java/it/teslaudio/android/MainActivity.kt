@@ -482,15 +482,33 @@ class MainActivity: Activity() {
             }
         }
         pool.execute {
+            var soloistConnected=false
+            var soloistIssue:String?=null
             val healthy=try {
                 val c=URL("http://127.0.0.1:8080/health").openConnection() as HttpURLConnection
-                c.connectTimeout=850;c.readTimeout=850
+                c.connectTimeout=1200;c.readTimeout=1200
                 val ok=c.responseCode==200
+                if(ok) {
+                    val health=org.json.JSONObject(c.inputStream.bufferedReader().use{it.readText()})
+                    soloistConnected=health.optBoolean("soloist_ws",false)
+                    soloistIssue=health.optString("soloist_error").takeIf{it.isNotBlank() && it!="null"}
+                }
                 c.disconnect();ok
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
-                if(healthy){lastError=null;startupQueued=false;startupTimeoutShown=false;status.text="Teslaudio è in esecuzione";status.setTextColor(accent);message.text="Apri http://6.6.6.6:8080 sul display Tesla."}
+                if(healthy){
+                    lastError=null;startupQueued=false;startupTimeoutShown=false
+                    if(soloistConnected){
+                        status.text="Teslaudio è in esecuzione"
+                        status.setTextColor(accent)
+                        message.text="Soloist WebSocket connesso. Apri http://6.6.6.6:8080 sulla Tesla."
+                    }else{
+                        status.text="Teslaudio avviato · Soloist non connesso"
+                        status.setTextColor(Color.rgb(236,190,103))
+                        message.text=soloistIssue ?: "Il backend risponde, ma il WebSocket Soloist non è collegato. Verifica Soloist da Termux."
+                    }
+                }
                 else if(startupQueued && !startupTimeoutShown && serviceStartAt>0L && System.currentTimeMillis()-serviceStartAt>45000L) {
                     startupTimeoutShown=true
                     startupQueued=false
