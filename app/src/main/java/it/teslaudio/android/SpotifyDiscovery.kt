@@ -25,6 +25,7 @@ class SpotifyDiscovery(private val context: Context) {
     private var currentPort:Int?=null
     private var listener:NsdManager.RegistrationListener?=null
     private var registered=false
+    private var hotspotBridge:HotspotConnectBridge?=null
 
     private fun state(message:String) {
         context.getSharedPreferences(TeslaVpnService.PREF,Context.MODE_PRIVATE)
@@ -40,10 +41,28 @@ class SpotifyDiscovery(private val context: Context) {
                 val port=checkBackend()
                 main.post {
                     if(!active.get())return@post
-                    if(port != currentPort) {
+                    val hotspot=HotspotConnectBridge.findHotspot()
+                    val mustSwitch=port != currentPort ||
+                        ((hotspot!=null) != (hotspotBridge!=null))
+                    if(mustSwitch) {
                         unregister()
-                        if(port!=null)register(port)
-                        else state("Soloist ZeroConf in attesa: nessuna porta HTTP verificata")
+                        hotspotBridge?.close()
+                        hotspotBridge=null
+                        if(port==null){
+                            state("Soloist ZeroConf in attesa: nessuna porta HTTP verificata")
+                        }else if(hotspot!=null){
+                            val bridge=HotspotConnectBridge(port)
+                            if(bridge.start()){
+                                hotspotBridge=bridge
+                                currentPort=port
+                                state("Hotspot: "+bridge.status+" · Controlla da laptop http://"+
+                                    bridge.ip+":"+bridge.port+"/zc?action=getInfo")
+                            }else{
+                                state("Hotspot: "+bridge.status)
+                            }
+                        }else{
+                            register(port)
+                        }
                     }
                 }
                 try{Thread.sleep(6000)}catch(_:InterruptedException){break}
@@ -125,6 +144,8 @@ class SpotifyDiscovery(private val context: Context) {
     fun stop(){
         active.set(false)
         main.post {
+            hotspotBridge?.close()
+            hotspotBridge=null
             unregister()
             state("Discovery Spotify Connect disattivata")
         }
