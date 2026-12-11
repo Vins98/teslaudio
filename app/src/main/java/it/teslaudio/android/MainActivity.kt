@@ -28,7 +28,7 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 class MainActivity: Activity() {
-    private companion object {
+    companion object {
         const val REPO_URL = "https://github.com/Vins98/teslaudio.git"
         const val TESLA_URL = "http://6.6.6.6:8080"
         const val ACTION_CONFIRM_STOP = "it.teslaudio.android.CONFIRM_STOP"
