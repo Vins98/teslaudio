@@ -140,36 +140,7 @@ object TermuxBridge {
             case "${'$'}pid" in *[!0-9]*|'') echo "PID proot non valido: ${'$'}pid" >&2; exit 2;; esac
             echo "[Teslaudio] Arresto sessione proot PID ${'$'}pid (TERM)..."
             # If it exits between ps and kill, that's already a successful stop.
-            proot-distro kill --signal TERM "${'
-        done
-        # Allow graceful termination before escalating for the same tracked PID.
-        for n in 1 2 3 4 5 6 7 8; do
-            current="$(proot-distro ps)"
-            remaining=0
-            for pid in ${'$'}targets; do
-                if printf '%s\n' "${'$'}current" | awk -v p="${'$'}pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
-                    remaining=1
-                fi
-            done
-            [ "${'$'}remaining" = 0 ] && break
-            sleep 1
-        done
-        current="$(proot-distro ps)"
-        for pid in ${'$'}targets; do
-            if printf '%s\n' "${'$'}current" | awk -v p="${'$'}pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
-                echo "[Teslaudio] Sessione ancora attiva: KILL del solo PID ${'$'}pid."
-                proot-distro kill --signal KILL "${'$'}pid"
-            fi
-        done
-        current="$(proot-distro ps)"
-        if printf '%s\n' "${'$'}current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
-            echo '[Teslaudio] Errore: sessione ancora presente dopo KILL.' >&2
-            exit 3
-        fi
-        echo '[Teslaudio] Sessione del backend terminata. Altre sessioni Debian preservate.'
-    """.trimIndent() + "\n"
-}
-}pid" || true
+            proot-distro kill --signal TERM "${'$'}pid" || true
         done
         # Allow graceful termination before escalating for the same tracked PID.
         for n in 1 2 3 4 5 6 7 8; do
