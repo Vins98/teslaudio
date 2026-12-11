@@ -44,6 +44,12 @@ class MainActivity: Activity() {
     private lateinit var start:Button
     private lateinit var stop:Button
     private lateinit var installLabel:TextView
+    private lateinit var progressPanel:LinearLayout
+    private lateinit var progressSpinner:ProgressBar
+    private lateinit var progressStage:TextView
+    private lateinit var progressOutput:TextView
+    private var progressServer:TeslaProgress?=null
+    private val progressLines=ArrayDeque<String>()
     private lateinit var networkLabel:TextView
     private lateinit var termuxLabel:TextView
     private lateinit var optionalWarning:TextView
@@ -67,7 +73,7 @@ class MainActivity: Activity() {
     private var lastError: String? = null
     private var running=false
     private var startupQueued=false
-        private var pendingStartup=false
+    private var pendingStartup=false
     private var vpnConsentGranted=false
     private var previousResultAt=0L
     private var installStartAt=0L
@@ -111,6 +117,7 @@ class MainActivity: Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor=bg;window.navigationBarColor=bg
         vault=Secrets(this);prefs=getSharedPreferences("settings",MODE_PRIVATE)
+        previousResultAt=getSharedPreferences("execution",MODE_PRIVATE).getLong("at",0L)
         val outer=vertical().apply {setBackgroundColor(bg);setPadding(dp(22),dp(26),dp(22),dp(26))}
         val header=LinearLayout(this).apply {orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
         val img=ImageView(this).apply {setImageResource(it.teslaudio.android.R.mipmap.ic_launcher);scaleType=ImageView.ScaleType.FIT_CENTER}
@@ -166,6 +173,27 @@ class MainActivity: Activity() {
         }
         connection.addView(networkButtons)
         homePage.addView(connection)
+        progressPanel=card()
+        progressPanel.addView(label("INSTALLAZIONE · ATTIVITÀ",12f,accent,true))
+        gap(progressPanel,12)
+        val progressRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        progressSpinner=ProgressBar(this).apply{isIndeterminate=true}
+        progressRow.addView(progressSpinner,LinearLayout.LayoutParams(dp(26),dp(26)))
+        progressStage=label("Preparazione…",14f,Color.WHITE,true).apply{setPadding(dp(13),0,0,0)}
+        progressRow.addView(progressStage,LinearLayout.LayoutParams(0,-2,1f))
+        progressPanel.addView(progressRow)
+        gap(progressPanel,12)
+        progressOutput=label("",12f,muted).apply{
+            typeface=Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(12),dp(12),dp(12),dp(12))
+            background=rounded(Color.rgb(13,16,20),10)
+        }
+        progressPanel.addView(progressOutput)
+        gap(progressPanel,8)
+        progressPanel.addView(label("Le fasi possono durare diversi minuti. I log qui mostrano gli eventi d'installazione; Termux può continuare a lavorare in background.",12f,muted))
+        progressPanel.visibility=View.GONE
+        homePage.addView(progressPanel)
         homeClientWarning=label("ⓘ Spotify Client ID non configurato. Apri Impostazioni per abilitare playlist, libreria e ricerca.",12f,Color.rgb(236,190,103)).apply {
             setPadding(dp(13),dp(13),dp(13),dp(13))
             background=rounded(Color.rgb(38,39,34),12)
@@ -340,6 +368,24 @@ class MainActivity: Activity() {
         }
     }
 
+    private fun installEvent(line:String) {
+        if(progressLines.size>=60)progressLines.removeFirst()
+        progressLines.addLast(line)
+        progressOutput.text=progressLines.joinToString("\n")
+        progressStage.text=line
+        if(pendingStartup) {
+            status.text="Installazione in corso"
+            message.text=line
+        }
+    }
+
+    private fun finishProgress(success:Boolean) {
+        progressSpinner.visibility=View.GONE
+        progressStage.text=if(success)"Installazione completata" else "Installazione interrotta"
+        progressServer?.close()
+        progressServer=null
+    }
+
     private fun showError(title:String,detail:String) {
         lastError="$title\\n$detail"
         status.text=title
@@ -401,11 +447,14 @@ class MainActivity: Activity() {
                 val exit=result.getInt("exit",-999)
                 if(exit==0) {
                     installStartAt=0L
+                    finishProgress(true)
+                    installEvent("Configurazione terminata. Avvio dei servizi…")
                     prefs.edit().putBoolean("installed",true).apply()
                     if(pendingStartup){pendingStartup=false;startServices()}
                 } else {
                     pendingStartup=false
                     installStartAt=0L
+                    finishProgress(false)
                     val code=result.getInt("exit",-999)
                     val internal=result.getInt("internal_error",-1)
                     val detail=result.getString("detail","").orEmpty()
@@ -421,13 +470,16 @@ class MainActivity: Activity() {
                     result.getString("detail","").orEmpty())
             }
         }
-        if(pendingStartup && !installTimeoutShown && installStartAt>0L && System.currentTimeMillis()-installStartAt>180000L) {
-            installTimeoutShown=true
-            pendingStartup=false
-            showError("Termux non ha confermato l'installazione",
-                "Non è arrivato alcun risultato dal servizio Termux dopo tre minuti. L'installazione potrebbe essere ancora attiva, bloccata o il callback potrebbe non essere stato consegnato.\\n\\n" +
-                "Apri Termux, controlla il suo stato e i log prima di riprovare. Controlla il permesso RUN_COMMAND e allow-external-apps=true.\\n\\n" +
-                "Il repository usato è: $REPO_URL")
+        if(pendingStartup && installStartAt>0L) {
+            val elapsed=(System.currentTimeMillis()-installStartAt)/1000L
+            val minutes=elapsed/60
+            val seconds=elapsed%60
+            installLabel.text="◌ Backend · Installazione (${minutes}m ${seconds}s)"
+            installLabel.setTextColor(Color.rgb(236,190,103))
+            if(elapsed>=180 && !installTimeoutShown) {
+                installTimeoutShown=true
+                installEvent("L'installazione richiede più tempo del solito: Termux è ancora al lavoro. Nessuna interruzione automatica.")
+            }
         }
         pool.execute {
             val healthy=try {
@@ -497,12 +549,21 @@ class MainActivity: Activity() {
         pendingStartup=true
         installStartAt=System.currentTimeMillis()
         installTimeoutShown=false
+        progressPanel.visibility=View.VISIBLE
+        progressSpinner.visibility=View.VISIBLE
+        progressLines.clear()
+        progressOutput.text=""
+        installEvent("Preparazione del comando Termux…")
         try {
+            progressServer?.close()
+            progressServer=TeslaProgress { line -> handler.post { installEvent(line) } }
+            val receiver=progressServer!!
             TermuxBridge.execute(this,TermuxBridge.bootstrap(REPO_URL,
-                vault.read("soloist"),vault.read("client")),"install")
+                vault.read("soloist"),vault.read("client"),receiver.port,receiver.token),"install")
         }catch(e:Exception) {
             pendingStartup=false
             installStartAt=0L
+            finishProgress(false)
             showError("Impossibile inviare il comando a Termux", "Verifica che Termux sia stato aperto almeno una volta, che RUN_COMMAND sia autorizzato e che allow-external-apps=true sia configurato.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
@@ -527,11 +588,13 @@ class MainActivity: Activity() {
         catch(e:Exception){showError("Arresto Termux non riuscito", "Non riesco a inviare il comando di arresto.\\n\\n${e.javaClass.simpleName}: ${e.message}")}
         startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
         startupQueued=false;pendingStartup=false
+        progressServer?.close();progressServer=null
+        progressSpinner.visibility=View.GONE
         serviceStartAt=0L
         status.text="Arresto richiesto…"
         message.text="In attesa della chiusura del backend."
     }
     override fun onResume() {super.onResume();refreshTermuxNavigation();handler.post(ticker)}
     override fun onPause() {handler.removeCallbacks(ticker);super.onPause()}
-    override fun onDestroy() {pool.shutdownNow();super.onDestroy()}
+    override fun onDestroy() {progressServer?.close();pool.shutdownNow();super.onDestroy()}
 }
