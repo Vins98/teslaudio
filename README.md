@@ -36,7 +36,7 @@ printf '\nallow-external-apps=true\n' >> ~/.termux/termux.properties
 In **Impostazioni Android → App → Teslaudio → Permessi aggiuntivi** concedi **Esegui comandi nell'ambiente Termux** (`com.termux.permission.RUN_COMMAND`). Termux deve supportare `RUN_COMMAND_STDIN` e i risultati tramite PendingIntent (versione >= 0.109). Non è necessario Termux:API, ma Android e alcuni OEM possono richiedere esclusioni dal risparmio energetico.
 
 ## Uso dell'app
-1. Inserisci `SOLOIST_API_KEY` (**obbligatoria**) e `SPOTIFY_CLIENT_ID` (**facoltativo**), e premi **Salva credenziali**.
+1. Apri **Impostazioni** nell'app, inserisci `SOLOIST_API_KEY` (**obbligatoria**) e `SPOTIFY_CLIENT_ID` (**facoltativo**), quindi premi **Salva credenziali**. La Home contiene soltanto stato e controlli. La guida **Termux** offre un pulsante per copiare il comando iniziale, e il tab viene nascosto quando RUN_COMMAND è autorizzato (la guida resta accessibile dalle Impostazioni).
 2. Il repository `https://github.com/Vins98/teslaudio.git` è già configurato nel codice: non devi inserire URL GitHub.
 3. Attiva l'hotspot Samsung oppure connetti telefono e Tesla alla stessa rete Wi-Fi. Se Android non riesce a segnalare la presenza di un hotspot, la verifica di rete può richiedere ulteriore adattamento al dispositivo.
 4. Premi **Avvia Teslaudio**. Il primo avvio: installa `git`/`proot-distro` in Termux, installa Debian se assente, clona il repo in `/root/teslaudio`, installa dipendenze e Soloist ufficiale, salva le credenziali private e avvia il server insieme alla VPN rootless.
