@@ -62,7 +62,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VERSION="${{ steps.release_meta.outputs.version }}"
+            VERSION="${GITHUB_REF_NAME#v}"
           elif [[ "$GITHUB_REF" == refs/heads/release/v* ]]; then
             VERSION="${GITHUB_REF_NAME#release/v}"
           else
@@ -96,7 +96,7 @@ jobs:
           printf '%s' "$KS_B64" | base64 --decode > "$RUNNER_TEMP/teslaudio-release.jks"
           chmod 600 "$RUNNER_TEMP/teslaudio-release.jks"
           export TESLAUDIO_KEYSTORE_PATH="$RUNNER_TEMP/teslaudio-release.jks"
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${{ steps.release_meta.outputs.version }}"
           gradle :app:assembleRelease --no-daemon --stacktrace \
             -PteslaudioVersionName="$VERSION" \
             -PteslaudioVersionCode="$GITHUB_RUN_NUMBER"
