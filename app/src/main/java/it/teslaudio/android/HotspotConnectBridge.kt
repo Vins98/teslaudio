@@ -50,10 +50,10 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
                 }
             }
             openMdns(network)
-            status="Hotspot \${addr.hostAddress}:$port — mDNS \${if(sender!=null)"attivo" else "non disponibile"}"
+            status="Hotspot ${addr.hostAddress}:$port — mDNS ${if(sender!=null)"attivo" else "non disponibile"}"
             true
         }catch(e:Exception){
-            status="Bridge hotspot non disponibile: \${e.javaClass.simpleName}: \${e.message}"
+            status="Bridge hotspot non disponibile: ${e.javaClass.simpleName}: ${e.message}"
             close()
             false
         }
@@ -73,7 +73,7 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
                     try{upstream.getInputStream().copyTo(incoming.getOutputStream())}catch(_:Exception){}
                     t.join(300)
                 }
-            }catch(e:Exception){Log.d("TeslaudioHotspot","ZeroConf relay ended: \${e.javaClass.simpleName}")}
+            }catch(e:Exception){Log.d("TeslaudioHotspot","ZeroConf relay ended: ${e.javaClass.simpleName}")}
         }
     }
 
@@ -153,7 +153,7 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
         try {
             val data=packetBytes()
             if(data.isNotEmpty())sender?.send(DatagramPacket(data,data.size,InetAddress.getByName("224.0.0.251"),5353))
-        }catch(e:Exception){Log.d("TeslaudioHotspot","mDNS send failed: \${e.javaClass.simpleName}")}
+        }catch(e:Exception){Log.d("TeslaudioHotspot","mDNS send failed: ${e.javaClass.simpleName}")}
     }
     override fun close(){
         active.set(false)
