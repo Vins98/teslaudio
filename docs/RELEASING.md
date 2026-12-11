@@ -46,7 +46,7 @@ Il file `.jks` e le password **non devono mai essere committati nel repository**
 
 **Prima del tag**, assicurati che i quattro repository secret siano stati inseriti su GitHub. Non è possibile predisporli tramite la normale commit API (ed è intenzionalmente vietato committare credenziali).
 
-Dopo aver configurato i secret:
+Dopo aver configurato i secret, pubblica con un **tag** (metodo standard):
 
 ```bash
 git checkout main
@@ -54,6 +54,8 @@ git pull --ff-only
 git tag -a v1.0.0-beta.1 -m "Teslaudio Android 1.0 beta 1"
 git push origin v1.0.0-beta.1
 ```
+
+In alternativa, il workflow supporta un ramo di rilascio dedicato, `release/v1.0.0-beta.1`, creato a partire da `main`. GitHub Actions compila l'APK, verifica la firma e **solo dopo una build riuscita** crea automaticamente il tag `v1.0.0-beta.1` e la GitHub Release. Non usare entrambi i metodi per lo stesso numero di versione.
 
 Il workflow compila `app-release.apk`, lo firma usando il keystore salvato nei secret, ne verifica il certificato contro il fingerprint SHA-256 pubblico riportato qui sopra, lo rinomina `teslaudio-v1.0.0-beta.1.apk` e allega **APK firmato e file `SHA256SUMS`** alla GitHub Release.
 
