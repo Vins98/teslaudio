@@ -87,6 +87,12 @@ class SpotifyDiscovery(private val context: Context) {
             override fun onRegistrationFailed(serviceInfo:NsdServiceInfo,errorCode:Int){
                 registered=false
                 state("Impossibile pubblicare Spotify Connect: NSD error $errorCode")
+                main.post {
+                    if(listener===this) {
+                        listener=null
+                        currentPort=null
+                    }
+                }
             }
             override fun onServiceUnregistered(serviceInfo:NsdServiceInfo){
                 registered=false
