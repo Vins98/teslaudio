@@ -55,6 +55,8 @@ class MainActivity: Activity() {
         private var pendingStartup=false
     private var vpnConsentGranted=false
     private var previousResultAt=0L
+    private var installStartAt=0L
+    private var installTimeoutShown=false
     private var serviceStartAt=0L
     private var startupTimeoutShown=false
     private val ticker=object:Runnable {
@@ -258,10 +260,12 @@ class MainActivity: Activity() {
             if(result.getString("kind","")=="install") {
                 val exit=result.getInt("exit",-999)
                 if(exit==0) {
+                    installStartAt=0L
                     prefs.edit().putBoolean("installed",true).apply()
                     if(pendingStartup){pendingStartup=false;startServices()}
                 } else {
                     pendingStartup=false
+                    installStartAt=0L
                     val code=result.getInt("exit",-999)
                     val internal=result.getInt("internal_error",-1)
                     val detail=result.getString("detail","").orEmpty()
@@ -276,6 +280,14 @@ class MainActivity: Activity() {
                     "Lo script Termux di arresto ha restituito codice $exit.\\n\\n" +
                     result.getString("detail","").orEmpty())
             }
+        }
+        if(pendingStartup && !installTimeoutShown && installStartAt>0L && System.currentTimeMillis()-installStartAt>180000L) {
+            installTimeoutShown=true
+            pendingStartup=false
+            showError("Termux non ha confermato l'installazione",
+                "Non è arrivato alcun risultato dal servizio Termux dopo tre minuti. L'installazione potrebbe essere ancora attiva, bloccata o il callback potrebbe non essere stato consegnato.\\n\\n" +
+                "Apri Termux, controlla il suo stato e i log prima di riprovare. Controlla il permesso RUN_COMMAND e allow-external-apps=true.\\n\\n" +
+                "Il repository usato è: $REPO_URL")
         }
         pool.execute {
             val healthy=try {
@@ -348,11 +360,14 @@ class MainActivity: Activity() {
         status.text="Preparazione Teslaudio…"
         message.text="Termux sta verificando o installando Debian, Soloist e le dipendenze."
         pendingStartup=true
+        installStartAt=System.currentTimeMillis()
+        installTimeoutShown=false
         try {
             TermuxBridge.execute(this,TermuxBridge.bootstrap(REPO_URL,
                 vault.read("soloist"),vault.read("client")),"install")
         }catch(e:Exception) {
             pendingStartup=false
+            installStartAt=0L
             showError("Impossibile inviare il comando a Termux", "Verifica che Termux sia stato aperto almeno una volta, che RUN_COMMAND sia autorizzato e che allow-external-apps=true sia configurato.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
