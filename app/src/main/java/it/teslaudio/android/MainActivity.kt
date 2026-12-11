@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
@@ -30,6 +31,7 @@ class MainActivity: Activity() {
     private companion object {
         const val REPO_URL = "https://github.com/Vins98/teslaudio.git"
         const val TESLA_URL = "http://6.6.6.6:8080"
+        const val ACTION_CONFIRM_STOP = "it.teslaudio.android.CONFIRM_STOP"
     }
     private val accent=Color.rgb(30,215,96)
     private val bg=Color.rgb(10,12,16)
@@ -77,6 +79,9 @@ class MainActivity: Activity() {
     private var stopAcknowledged=false
     private var stopStartedAt=0L
     private var stopCommandDetail=""
+    private var pendingTermuxStart=false
+    private var batteryPromptedForStart=false
+    private var batterySettingsPending=false
     private var running=false
     private var startupQueued=false
     private var pendingStartup=false
@@ -279,6 +284,13 @@ class MainActivity: Activity() {
         val openTermuxGuide=button("Apri guida Termux")
         permissionInfo.addView(openTermuxGuide)
         openTermuxGuide.setOnClickListener{showPage(2)}
+        val requestTermuxPermission=button("Richiedi permesso Termux (fallback)")
+        permissionInfo.addView(requestTermuxPermission)
+        requestTermuxPermission.setOnClickListener{requestTermuxPermission()}
+        gap(permissionInfo,10)
+        val batterySettingsButton=button("Gestisci ottimizzazione batteria")
+        permissionInfo.addView(batterySettingsButton)
+        batterySettingsButton.setOnClickListener{showBatteryDialog(false)}
         settingsPage.addView(permissionInfo)
 
         termuxPage.addView(label("Configura Termux",25f,Color.WHITE,true))
@@ -306,9 +318,6 @@ class MainActivity: Activity() {
         gap(setup,9)
         setup.addView(label("Apri Impostazioni Android → App → Teslaudio → Permessi aggiuntivi → Esegui comandi nell'ambiente Termux. Concedi il permesso e torna all'app. Se hai appena cambiato termux.properties, riavvia Termux.",13f,Color.WHITE))
         gap(setup,11)
-        val requestTermuxPermission=button("Richiedi permesso RUN_COMMAND")
-        setup.addView(requestTermuxPermission)
-        requestTermuxPermission.setOnClickListener{requestTermuxPermission()}
         gap(setup,14)
         setup.addView(label("SCARICA TERMUX",12f,accent,true))
         gap(setup,8)
@@ -322,6 +331,7 @@ class MainActivity: Activity() {
         setContentView(ScrollView(this).apply{isFillViewport=true;addView(outer)})
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),200)
+        handler.post { handleNotificationIntent(intent) }
     }
     private fun hasTermuxPermission():Boolean =
         checkSelfPermission("com.termux.permission.RUN_COMMAND")==PackageManager.PERMISSION_GRANTED
@@ -370,9 +380,14 @@ class MainActivity: Activity() {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==201){
             refreshTermuxNavigation()
-            if(!hasTermuxPermission()){
+            val resumeStart=pendingTermuxStart
+            pendingTermuxStart=false
+            if(hasTermuxPermission()){
+                if(resumeStart) handler.post { continueStartAfterPermissions() }
+            }else{
+                if(resumeStart)setPhase(BackendPhase.STOPPED)
                 showError("Permesso Termux non concesso",
-                    "L'autorizzazione RUN_COMMAND è necessaria per eseguire gli script di Teslaudio. Riapri Impostazioni Android → App → Teslaudio → Permessi aggiuntivi e autorizzala.")
+                    "Per avviare Teslaudio è necessario autorizzare RUN_COMMAND. Puoi concederlo da Android → App → Teslaudio → Permessi aggiuntivi. Nelle Impostazioni di Teslaudio trovi il pulsante di fallback.")
             }
         }
     }
@@ -626,12 +641,56 @@ class MainActivity: Activity() {
             showError("Connessione locale non rilevata", "Il Samsung e la Tesla devono essere collegati alla stessa rete. Attiva l'hotspot del Samsung e collega la Tesla, oppure collega entrambi a una rete Wi-Fi esterna.\\n\\nSe l'hotspot è già attivo, One UI potrebbe non esporre la sua interfaccia alle API standard: apri le impostazioni hotspot, verifica che sia realmente attivo e riprova.")
             return
         }
+        setPhase(BackendPhase.STARTING)
         if(!hasTermuxPermission()) {
-            showPage(2)
-            showError("Permesso RUN_COMMAND necessario", "Android non ha ancora autorizzato Teslaudio a eseguire comandi in Termux. Nella pagina Termux puoi copiare il comando, visualizzare le istruzioni e richiedere il permesso. Dopo averlo concesso, riprova l'avvio.")
+            pendingTermuxStart=true
+            status.text="Autorizzazione Termux richiesta…"
+            message.text="Concedi il permesso RUN_COMMAND per continuare automaticamente l'avvio."
+            requestPermissions(arrayOf("com.termux.permission.RUN_COMMAND"),201)
             return
         }
-        setPhase(BackendPhase.STARTING)
+        continueStartAfterPermissions()
+    }
+
+    private fun continueStartAfterPermissions() {
+        if(phase!=BackendPhase.STARTING)return
+        if(!batteryPromptedForStart) {
+            batteryPromptedForStart=true
+            if(showBatteryDialog(true))return
+        }
+        continueStartAfterBattery()
+    }
+
+    private fun showBatteryDialog(continueStartup:Boolean):Boolean {
+        val pm=getSystemService(PowerManager::class.java)
+        if(Build.VERSION.SDK_INT<23 || pm.isIgnoringBatteryOptimizations(packageName)) {
+            if(!continueStartup) toast("Ottimizzazione batteria già esclusa")
+            return false
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Mantieni Teslaudio attivo")
+            .setMessage("Per evitare che Android sospenda il bridge Spotify Connect e lo streaming durante l'utilizzo, puoi escludere Teslaudio dall'ottimizzazione batteria. È facoltativo e puoi revocarlo nelle impostazioni Android.")
+            .setPositiveButton("Apri richiesta Android"){_,_->
+                if(continueStartup)batterySettingsPending=true
+                try {
+                    val request=Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:$packageName"))
+                    startActivityForResult(request,102)
+                }catch(e:Exception) {
+                    batterySettingsPending=false
+                    try {startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))}
+                    catch(_:Exception){toast("Apri manualmente le impostazioni batteria di Android")}
+                    if(continueStartup)continueStartAfterBattery()
+                }
+            }
+            .setNegativeButton("Non ora"){_,_->if(continueStartup)continueStartAfterBattery()}
+            .setCancelable(false)
+            .show()
+        return true
+    }
+
+    private fun continueStartAfterBattery() {
+        if(phase!=BackendPhase.STARTING)return
         val consent=VpnService.prepare(this)
         if(consent!=null) {
             status.text="In attesa dell'autorizzazione VPN"
@@ -644,6 +703,12 @@ class MainActivity: Activity() {
     @Deprecated("VPN system consent")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==102) {
+            if(batterySettingsPending) {
+                batterySettingsPending=false
+                continueStartAfterBattery()
+            }
+        }
         if(requestCode==100) {
             if(resultCode==RESULT_OK)beginInstall()
             else {
@@ -653,6 +718,7 @@ class MainActivity: Activity() {
         }
     }
     private fun beginInstall() {
+        batteryPromptedForStart=false
         setPhase(BackendPhase.STARTING)
         lastError=null
         status.text="Preparazione Teslaudio…"
@@ -725,6 +791,30 @@ class MainActivity: Activity() {
         progressSpinner.visibility=View.GONE
         serviceStartAt=0L
     }
+    private fun handleNotificationIntent(received:Intent?) {
+        if(received?.action!=ACTION_CONFIRM_STOP)return
+        // Consume this launch request: activity recreation must not re-open dialog.
+        received.action=Intent.ACTION_MAIN
+        showPage(0)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Arrestare Teslaudio?")
+            .setMessage("Vuoi interrompere lo streaming, il bridge Spotify Connect e la VPN locale? L'operazione fermerà il backend Teslaudio ma non le altre sessioni Termux.")
+            .setPositiveButton("Arresta Teslaudio"){_,_->
+                // The foreground notification itself identifies an active VPN.
+                // The UI can still be in STOPPED before the first health poll.
+                if(phase==BackendPhase.STOPPED) setPhase(BackendPhase.RUNNING)
+                if(phase==BackendPhase.RUNNING) stopTeslaudio()
+            }
+            .setNegativeButton("Annulla",null)
+            .show()
+    }
+
+    override fun onNewIntent(newIntent:Intent?) {
+        super.onNewIntent(newIntent)
+        setIntent(newIntent)
+        handleNotificationIntent(newIntent)
+    }
+
     override fun onResume() {super.onResume();refreshTermuxNavigation();handler.post(ticker)}
     override fun onPause() {handler.removeCallbacks(ticker);super.onPause()}
     override fun onDestroy() {progressServer?.close();pool.shutdownNow();super.onDestroy()}
