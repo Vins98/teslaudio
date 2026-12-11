@@ -39,7 +39,7 @@ In **Impostazioni Android → App → Teslaudio → Permessi aggiuntivi** conced
 1. Apri **Impostazioni** nell'app, inserisci `SOLOIST_API_KEY` (**obbligatoria**) e `SPOTIFY_CLIENT_ID` (**facoltativo**), quindi premi **Salva credenziali**. La Home contiene soltanto stato e controlli. La guida **Termux** offre un pulsante per copiare il comando iniziale, e il tab viene nascosto quando RUN_COMMAND è autorizzato (la guida resta accessibile dalle Impostazioni).
 2. Il repository `https://github.com/Vins98/teslaudio.git` è già configurato nel codice: non devi inserire URL GitHub.
 3. Attiva l'hotspot Samsung oppure connetti telefono e Tesla alla stessa rete Wi-Fi. Se Android non riesce a segnalare la presenza di un hotspot, la verifica di rete può richiedere ulteriore adattamento al dispositivo.
-4. Premi **Avvia Teslaudio**. Il primo avvio: installa `git`/`proot-distro` in Termux, installa Debian se assente, clona il repo in `/root/teslaudio`, installa dipendenze e Soloist ufficiale, salva le credenziali private e avvia il server insieme alla VPN rootless.
+4. Premi **Avvia Teslaudio**. L'app verifica prima le distribuzioni esistenti con `proot-distro list --quiet`: **riutilizza Debian già installata senza reset**, altrimenti installa Debian. Poi clona/aggiorna il repository, configura Python/Soloist e avvia il backend e la VPN. Durante l'installazione la Home mostra un indicatore di attività, il tempo trascorso e i messaggi delle fasi via loopback `127.0.0.1`; non c'è più un timeout automatico di 3 minuti. Tieni aperta Teslaudio per visualizzare gli aggiornamenti di stato.
 5. Dopo l'installazione: `git pull --ff-only`, aggiorna dipendenze soltanto se cambia la revisione e avvia il server.
 6. Apri sulla Tesla `http://6.6.6.6:8080` (come da PoC originale, **indirizzo sperimentale che non possediamo**).
 7. **Arresta Teslaudio** invia `SIGTERM` al processo Python e chiude la VPN.
@@ -54,6 +54,7 @@ In **Impostazioni Android → App → Teslaudio → Permessi aggiuntivi** conced
 ## Limiti della beta
 - Nessun APK firmato/compilato incluso; **compilazione e prova su dispositivo ancora necessarie**.
 - Termux può rifiutare i comandi se l'utente non ha impostato `allow-external-apps` e concesso RUN_COMMAND.
+- Gli aggiornamenti dell'installazione mostrano **milestone**, non ogni riga di stdout/stderr. I log completi di un comando terminato sono ancora riportati nella diagnostica Termux. Se Android interrompe il processo dell'app, il canale di avanzamento live non resta attivo.
 - La rilevazione di hotspot via API pubbliche potrebbe variare su One UI; se la rete hotspot non viene riconosciuta, occorre adattare la diagnostica senza utilizzare API privilegiate.
 - La doppia interfaccia TUN eredita la tecnica **sperimentale** del PoC già funzionante e non è garantita da Android.
 - Le chiamate di avvio in background sono limitate da Android; l'app è progettata per essere avviata esplicitamente dall'utente, con UI aperta durante la configurazione.
