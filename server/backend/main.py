@@ -1,0 +1,647 @@
+"""Teslaudio v0.8.3: WAV transport with explicit-only sync resets."""
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+import shutil
+import struct
+import time
+from pathlib import Path
+
+from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from spotify_web import SpotifyWeb, is_loopback
+
+BASE = Path(__file__).resolve().parent.parent
+WEB = BASE / 'frontend'
+HOST = os.getenv('TESLAUDIO_HOST', '0.0.0.0')
+PORT = int(os.getenv('TESLAUDIO_PORT', '8080'))
+SOLOIST_WS_PORT = int(os.getenv('SOLOIST_WS_PORT', '9090'))
+SOLOIST_BINARY = os.getenv('SOLOIST_BINARY', '/root/soloist')
+SOLOIST_NAME = os.getenv('SOLOIST_DEVICE_NAME', 'Teslaudio')
+SOLOIST_KEY = os.getenv('SOLOIST_API_KEY', '')
+RUNTIME_DIR = os.getenv('TESLAUDIO_RUNTIME_DIR', '/tmp/runtime')
+SAMPLE_RATE, CHANNELS, BITS = 44100, 2, 16
+BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * BITS // 8
+SESSION_SECONDS = int(os.getenv('TESLAUDIO_SESSION_SECONDS', str(6 * 60 * 60)))
+DATA_LENGTH = SESSION_SECONDS * BYTES_PER_SECOND
+assert 1 <= SESSION_SECONDS and DATA_LENGTH + 36 <= 0xFFFFFFFF, 'WAV duration exceeds RIFF limit'
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+log = logging.getLogger('teslaudio')
+
+
+def wav_header(nbytes):
+    return (b'RIFF' + struct.pack('<I', 36 + nbytes) + b'WAVEfmt '
+            + struct.pack('<IHHIIHH', 16, 1, CHANNELS, SAMPLE_RATE,
+                          BYTES_PER_SECOND, CHANNELS * BITS // 8, BITS)
+            + b'data' + struct.pack('<I', nbytes))
+
+
+class Runtime:
+    def __init__(self):
+        self.env = os.environ.copy()
+        self.env.pop('PULSE_SERVER', None)
+        self.env['XDG_RUNTIME_DIR'] = RUNTIME_DIR
+        self.env['PULSE_RUNTIME_PATH'] = str(Path(RUNTIME_DIR) / 'pulse')
+        self.pulse = None
+        self.soloist = None
+        self.log_tasks = []
+        self.ws_task = None
+        self.http = None
+        self.subscribers = set()
+        self.ws = None
+        self.queue = {'previous': [], 'upcoming': [], 'updated_at': None}
+        self.queue_refresh_task = None
+        self.spotify_web = None
+        # Active stream IDs, not SSE or frontend tabs. Only the final WAV
+        # disconnect may pause Soloist (after a short reconnect grace period).
+        self.wav_sessions = {}
+        self.wav_pause_task = None
+        self.state = {'connected': False, 'logged_in': False, 'status': 'idle',
+                      'item': None, 'position': None, 'volume': None,
+                      'available_actions': {}, 'is_active': False}
+
+    async def run_process(self, *cmd, capture=False):
+        return await asyncio.create_subprocess_exec(
+            *cmd, env=self.env,
+            stdout=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL)
+
+    async def command(self, *cmd, timeout=5):
+        proc = await self.run_process(*cmd, capture=True)
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise RuntimeError(f'{cmd[0]} timed out')
+        if proc.returncode:
+            raise RuntimeError(f'{cmd[0]} exited {proc.returncode}: {stderr.decode(errors="replace")[-300:]}')
+        return stdout.decode(errors='replace')
+
+    async def start(self):
+        Path(RUNTIME_DIR).mkdir(parents=True, exist_ok=True)
+        os.chmod(RUNTIME_DIR, 0o700)
+        if not SOLOIST_KEY:
+            raise RuntimeError('SOLOIST_API_KEY missing; export your own key before starting')
+        binary = shutil.which(SOLOIST_BINARY) if '/' not in SOLOIST_BINARY else SOLOIST_BINARY
+        if not binary or not Path(binary).is_file():
+            raise RuntimeError(f'Soloist not found: {SOLOIST_BINARY}. Set SOLOIST_BINARY.')
+        # --daemonize=no keeps PulseAudio owned by this Python process.
+        self.pulse = await self.run_process(
+            'pulseaudio', '-n', '--daemonize=no', '--exit-idle-time=-1',
+            '--disable-shm=yes', '-L', 'module-native-protocol-unix',
+            '-L', 'module-null-sink sink_name=soloist rate=44100 channels=2')
+        for _ in range(40):
+            if self.pulse.returncode is not None:
+                raise RuntimeError(f'PulseAudio exited: {self.pulse.returncode}')
+            try:
+                await self.command('pactl', 'info', timeout=2)
+                await self.command('pactl', 'set-default-sink', 'soloist', timeout=2)
+                break
+            except Exception:
+                await asyncio.sleep(.25)
+        else:
+            raise RuntimeError('PulseAudio did not become ready; check running instances')
+        log.info('PulseAudio ready; sink=soloist')
+        self.soloist = await self.run_process(
+            binary, '--device-name', SOLOIST_NAME, '--api-key', SOLOIST_KEY,
+            '--ws', f'127.0.0.1:{SOLOIST_WS_PORT}')
+        log.info('Started Soloist (pid=%s) with local WS', self.soloist.pid)
+        self.http = ClientSession(timeout=ClientTimeout(total=None))
+        self.spotify_web = SpotifyWeb(self.http, PORT)
+        self.ws_task = asyncio.create_task(self.ws_loop())
+        self.queue_refresh_task = asyncio.create_task(self.queue_refresh_loop())
+
+    def register_wav(self, session_id):
+        if self.wav_pause_task:
+            self.wav_pause_task.cancel()
+            self.wav_pause_task = None
+        self.wav_sessions[session_id] = {'sent': 0, 'started': time.monotonic()}
+        log.info('WAV registered session=%s active=%s', session_id[:8], len(self.wav_sessions))
+
+    def release_wav(self, session_id):
+        if not self.wav_sessions.pop(session_id, None):
+            return
+        log.info('WAV released session=%s active=%s', session_id[:8], len(self.wav_sessions))
+        if not self.wav_sessions:
+            if self.wav_pause_task:
+                self.wav_pause_task.cancel()
+            self.wav_pause_task = asyncio.create_task(self.pause_when_no_audio_clients())
+
+    async def pause_when_no_audio_clients(self):
+        try:
+            # Grace for a normal reload, range retry, or browser stream restart.
+            await asyncio.sleep(1.5)
+            if self.wav_sessions or self.state.get('status') != 'playing':
+                return
+            if not self.ws or self.ws.closed:
+                log.warning('No WAV clients but Soloist WS is unavailable: cannot pause')
+                return
+            await self.control('pause', {})
+            log.info('No WAV clients: pause sent to Spotify Soloist')
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception('Failed to pause Soloist after WAV disconnect')
+        finally:
+            if self.wav_pause_task is asyncio.current_task():
+                self.wav_pause_task = None
+
+    async def stop(self):
+        if self.wav_pause_task:
+            self.wav_pause_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.wav_pause_task
+            self.wav_pause_task = None
+        if self.queue_refresh_task:
+            self.queue_refresh_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.queue_refresh_task
+        if self.ws_task:
+            self.ws_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.ws_task
+        for proc in (self.soloist, self.pulse):
+            if proc and proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), 3)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+        if self.http:
+            await self.http.close()
+        for q in list(self.subscribers):
+            with contextlib.suppress(asyncio.QueueFull):
+                q.put_nowait(None)
+        log.info('Teslaudio services stopped')
+
+    def publish(self, event):
+        for q in tuple(self.subscribers):
+            if q.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    q.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                q.put_nowait(event)
+
+    def apply(self, event):
+        kind = event.get('type')
+        if kind == 'queue_changed':
+            self.queue = {
+                'previous': event.get('previous') if isinstance(event.get('previous'), list) else [],
+                'upcoming': event.get('upcoming') if isinstance(event.get('upcoming'), list) else [],
+                'updated_at': int(time.time() * 1000),
+            }
+            self.publish({'type': 'queue', 'queue': self.queue.copy()})
+            return
+        if kind == 'auth_state':
+            self.state['logged_in'] = bool(event.get('logged_in'))
+            self.state['is_active'] = bool(event.get('is_active'))
+        elif kind == 'playback_state':
+            for key in ('status', 'item', 'position', 'volume', 'is_active', 'available_actions'):
+                if key in event:
+                    self.state[key] = event[key]
+        elif kind == 'track_changed':
+            self.state['item'] = event.get('item')
+            self.state['position'] = None
+        elif kind == 'playback_changed':
+            self.state['status'] = event.get('status', 'idle')
+        elif kind == 'position_sync':
+            self.state['position'] = event.get('position')
+        elif kind == 'volume_changed':
+            self.state['volume'] = event.get('volume')
+        elif kind == 'device_changed':
+            self.state['is_active'] = bool(event.get('is_active'))
+        else:
+            return
+        self.publish({'type': 'state', 'state': self.state.copy()})
+
+    async def ws_loop(self):
+        url = f'ws://127.0.0.1:{SOLOIST_WS_PORT}'
+        while True:
+            try:
+                if self.soloist and self.soloist.returncode is not None:
+                    raise RuntimeError(f'Soloist exited {self.soloist.returncode}')
+                async with self.http.ws_connect(url, heartbeat=20, timeout=5) as ws:
+                    self.ws = ws
+                    self.state['connected'] = True
+                    self.publish({'type': 'state', 'state': self.state.copy()})
+                    log.info('Connected to Soloist WebSocket')
+                    await ws.send_json({'type': 'command', 'command': 'get_state'})
+                    await ws.send_json({'type': 'command', 'command': 'get_queue', 'limit': 0})
+                    async for message in ws:
+                        if message.type == WSMsgType.TEXT:
+                            event = json.loads(message.data)
+                            if event.get('type') == 'error':
+                                log.warning('Soloist API: %s', event.get('message'))
+                            self.apply(event)
+                        elif message.type in (WSMsgType.ERROR, WSMsgType.CLOSED):
+                            break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning('Soloist WS unavailable: %s', exc)
+            finally:
+                self.queue = {'previous': [], 'upcoming': [], 'updated_at': None}
+                self.publish({'type': 'queue', 'queue': self.queue.copy()})
+                self.ws = None
+                self.state['connected'] = False
+                self.publish({'type': 'state', 'state': self.state.copy()})
+            await asyncio.sleep(2)
+
+    async def queue_refresh_loop(self):
+        # Broadcast events normally update immediately; this also refreshes the
+        # complete queue beyond Soloist's 10-entry broadcast event limit.
+        while True:
+            await asyncio.sleep(30)
+            if self.ws and not self.ws.closed and self.state.get('logged_in'):
+                with contextlib.suppress(Exception):
+                    await self.request_queue()
+
+    async def request_queue(self):
+        if not self.ws or self.ws.closed:
+            raise web.HTTPServiceUnavailable(text='Soloist WebSocket unavailable')
+        await self.ws.send_json({'type': 'command', 'command': 'get_queue', 'limit': 0})
+
+    async def control(self, name, data):
+        if not self.ws or self.ws.closed:
+            raise web.HTTPServiceUnavailable(text='Soloist WebSocket unavailable')
+        commands = {'play', 'pause', 'skip_next', 'skip_prev', 'seek', 'set_volume', 'activate', 'add_to_queue'}
+        if name not in commands:
+            raise web.HTTPBadRequest(text='Unsupported command')
+        payload = {'type': 'command', 'command': name}
+        if name == 'play' and data.get('uri') is not None:
+            uri = data.get('uri')
+            if not isinstance(uri, str) or not __import__('re').fullmatch(r'spotify:(playlist|album|track):[A-Za-z0-9]{22}', uri):
+                raise web.HTTPBadRequest(text='URI Spotify non valido (playlist, album o brano)')
+            payload['uri'] = uri
+        if name == 'seek':
+            position = data.get('position_ms')
+            if type(position) not in (int, float) or not 0 <= position <= 86400000:
+                raise web.HTTPBadRequest(text='Invalid position_ms')
+            payload['position_ms'] = int(position)
+        if name == 'set_volume':
+            volume = data.get('volume')
+            if type(volume) not in (int, float) or not 0 <= volume <= 100:
+                raise web.HTTPBadRequest(text='Invalid volume')
+            payload['volume'] = int(volume)
+        if name == 'add_to_queue':
+            uri = data.get('uri')
+            if not isinstance(uri, str) or not __import__('re').fullmatch(r'spotify:track:[A-Za-z0-9]{22}', uri):
+                raise web.HTTPBadRequest(text='Expected a valid spotify:track:ID URI')
+            payload['uri'] = uri
+        await self.ws.send_json(payload)
+
+
+async def startup(app):
+    runtime = Runtime()
+    app['runtime'] = runtime
+    await runtime.start()
+
+
+async def cleanup(app):
+    if 'runtime' in app:
+        await app['runtime'].stop()
+
+
+async def index(_):
+    if not os.getenv('SPOTIFY_CLIENT_ID', '').strip():
+        page = (WEB / 'index.html').read_text(encoding='utf-8')
+        # Hide optional tabs, preserving DOM nodes required by the existing JS.
+        css = '<style>#tab-playlists,#tab-tracks,#tab-albums,#tab-search{display:none!important}</style>'
+        page = page.replace('</head>', css + '</head>', 1)
+        return web.Response(text=page, content_type='text/html', headers={'Cache-Control':'no-store'})
+    return web.FileResponse(WEB / 'index.html', headers={'Cache-Control': 'no-store'})
+
+
+async def health(request):
+    rt = request.app['runtime']
+    return web.json_response({'version': '0.8.2', 'soloist_ws': rt.state['connected'],
+                              'status': rt.state['status'], 'audio': 'wav_live_6h', 'wav_clients': len(rt.wav_sessions)})
+
+
+async def events(request):
+    rt = request.app['runtime']
+    q = asyncio.Queue(maxsize=8)
+    rt.subscribers.add(q)
+    response = web.StreamResponse(headers={
+        'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store',
+        'Connection': 'keep-alive', 'X-Accel-Buffering': 'no'})
+    await response.prepare(request)
+    try:
+        await response.write(('data: ' + json.dumps({'type': 'state', 'state': rt.state}) + '\n\n').encode())
+        await response.write(('data: ' + json.dumps({'type': 'queue', 'queue': rt.queue}) + '\n\n').encode())
+        while True:
+            try:
+                item = await asyncio.wait_for(q.get(), timeout=15)
+            except asyncio.TimeoutError:
+                await response.write(b': heartbeat\n\n')
+                continue
+            if item is None:
+                break
+            await response.write(('data: ' + json.dumps(item) + '\n\n').encode())
+    except (ConnectionResetError, asyncio.CancelledError):
+        pass
+    finally:
+        rt.subscribers.discard(q)
+    return response
+
+
+async def control(request):
+    # Same-origin requests only; not a substitute for auth on untrusted networks.
+    origin = request.headers.get('Origin')
+    if origin and origin != f'{request.scheme}://{request.host}':
+        raise web.HTTPForbidden(text='Cross-origin control disabled')
+    data = await request.json()
+    if not isinstance(data, dict):
+        raise web.HTTPBadRequest(text='Expected JSON object')
+    await request.app['runtime'].control(data.get('command'), data)
+    return web.json_response({'accepted': True})
+
+
+async def get_queue(request):
+    rt = request.app['runtime']
+    if request.query.get('refresh') == '1':
+        await rt.request_queue()
+    return web.json_response(rt.queue, headers={'Cache-Control': 'no-store'})
+
+
+async def capture_probe(request):
+    """Check whether the managed PulseAudio monitor actually produces samples."""
+    rt = request.app['runtime']
+    proc = await asyncio.create_subprocess_exec(
+        'parec', '--device=soloist.monitor', '--raw', '--format=s16le',
+        '--rate=44100', '--channels=2', '--client-name=teslaudio-probe',
+        '--stream-name=teslaudio-probe', env=rt.env,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    data = b''
+    error = ''
+    try:
+        data = await asyncio.wait_for(proc.stdout.readexactly(4096), timeout=6)
+    except asyncio.TimeoutError:
+        error = 'No PCM in 6 seconds'
+    except asyncio.IncompleteReadError as exc:
+        data = exc.partial
+        error = 'parec exited before producing a full block'
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+        if proc.stderr:
+            error = (error + ' ' + (await proc.stderr.read()).decode(errors='replace')[-600:]).strip()
+    peak = max((abs(int.from_bytes(data[i:i+2], 'little', signed=True))
+                for i in range(0, len(data)-1, 2)), default=0)
+    try:
+        sinks = await rt.command('pactl', 'list', 'short', 'sinks')
+        inputs = await rt.command('pactl', 'list', 'short', 'sink-inputs')
+        sources = await rt.command('pactl', 'list', 'short', 'sources')
+    except Exception as exc:
+        sinks, inputs, sources = '', '', ''
+        error += f' pactl: {exc}'
+    return web.json_response({
+        'pcm_bytes':len(data), 'peak_pcm_16bit':peak,
+        'parec_exit_code':proc.returncode, 'error':error,
+        'sinks':sinks, 'sink_inputs':inputs, 'sources':sources,
+        'spotify_status':rt.state['status'], 'soloist_ws':rt.state['connected']
+    })
+
+
+async def wav_release(request):
+    # sendBeacon on pagehide: prompt release, even if the network connection
+    # takes time to be detected as closed. Session ID is a per-page random token.
+    origin = request.headers.get('Origin')
+    if origin and origin != f'{request.scheme}://{request.host}':
+        raise web.HTTPForbidden(text='Cross-origin release disabled')
+    session_id = request.query.get('session', '')
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{16,80}', session_id):
+        raise web.HTTPBadRequest(text='Invalid session')
+    request.app['runtime'].release_wav(session_id)
+    return web.Response(status=204)
+
+
+async def live_wav(request):
+    # This deliberately follows the known-good v0.4 response order:
+    # HTTP headers -> WAV header -> live PCM. Do not prebuffer parec before HTTP.
+    range_header = request.headers.get('Range')
+    log.info('WAV request from %s Range=%r UA=%r',
+             request.remote, range_header, request.headers.get('User-Agent', '')[:150])
+    if range_header:
+        # We cannot seek through a live, non-persisted stream. HTTP permits a
+        # server to ignore Range and respond with the complete representation.
+        # Crucially, do NOT return 416: some Chromium media loads send Range.
+        log.info('WAV ignoring Range=%r and sending 200 from byte 0', range_header)
+
+    rt = request.app['runtime']
+    session_id = request.query.get('session', '')
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{16,80}', session_id):
+        # Older clients can still stream, tracked with a unique server ID.
+        session_id = os.urandom(16).hex()
+    response = web.StreamResponse(status=200, headers={
+        'Content-Type': 'audio/wav',
+        'Content-Length': str(44 + DATA_LENGTH),
+        'Accept-Ranges': 'none',
+        'Cache-Control': 'no-store, no-transform',
+        'X-Content-Type-Options': 'nosniff',
+    })
+    proc = None
+    sent = 0
+    registered = False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            'parec', '--device=soloist.monitor', '--raw', '--format=s16le',
+            '--rate=44100', '--channels=2', '--client-name=teslaudio',
+            '--stream-name=teslaudio', env=rt.env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        log.info('WAV session started pid=%s', proc.pid)
+        await response.prepare(request)
+        rt.register_wav(session_id)
+        registered = True
+        log.info('WAV HTTP 200 ready: content_length=%d, range_ignored=%s',
+                 44 + DATA_LENGTH, bool(range_header))
+        await response.write(wav_header(DATA_LENGTH))
+        log.info('WAV header sent (44 bytes); expecting %s PCM bytes', DATA_LENGTH)
+        while sent < DATA_LENGTH:
+            count = min(4096, DATA_LENGTH - sent)
+            chunk = await proc.stdout.readexactly(count)
+            await response.write(chunk)
+            sent += len(chunk)
+            active = rt.wav_sessions.get(session_id)
+            if active is not None:
+                active['sent'] = sent
+            if sent == 4096:
+                log.info('WAV first PCM block sent (4096 bytes)')
+        await response.write_eof()
+    except asyncio.IncompleteReadError:
+        log.warning('parec ended early after %.1fs of PCM', sent / BYTES_PER_SECOND)
+    except (ConnectionResetError, asyncio.CancelledError):
+        log.info('WAV client disconnected after %.1fs of PCM', sent / BYTES_PER_SECOND)
+    except Exception:
+        log.exception('WAV stream failed after %.1fs of PCM', sent / BYTES_PER_SECOND)
+    finally:
+        if registered:
+            rt.release_wav(session_id)
+        if proc is not None and proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 2)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+    return response
+
+
+async def wav_clock(request):
+    """Server-side count of PCM sent to this HTTP WAV connection.
+
+    This is not Spotify track time; it measures how much of the current
+    transport WAV stream was written to the HTTP client. The browser compares
+    it with HTMLMediaElement.currentTime to estimate downstream buffering.
+    """
+    session_id = request.query.get('session', '')
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{16,80}', session_id):
+        raise web.HTTPBadRequest(text='Invalid session')
+    record = request.app['runtime'].wav_sessions.get(session_id)
+    if record is None:
+        return web.json_response({'active': False}, headers={'Cache-Control': 'no-store'})
+    return web.json_response({
+        'active': True,
+        'sent_seconds': round(record['sent'] / BYTES_PER_SECOND, 3),
+        'uptime_seconds': round(time.monotonic() - record['started'], 3),
+    }, headers={'Cache-Control': 'no-store'})
+
+
+async def debug_wav_header(_request):
+    raw = wav_header(DATA_LENGTH)
+    return web.json_response({
+        'header_length':len(raw), 'hex':raw.hex(),
+        'riff': raw[:4].decode('ascii'), 'wave':raw[8:12].decode('ascii'),
+        'format':raw[12:16].decode('ascii'),
+        'data_tag':raw[36:40].decode('ascii'),
+        'content_length':44+DATA_LENGTH,
+        'sample_rate':SAMPLE_RATE,
+        'channels':CHANNELS,
+        'bits':BITS
+    })
+
+
+
+# The OAuth flow must start AND finish in the phone's loopback browser.
+# This is deliberately separate from the Soloist API key.
+def web_api(request):
+    obj = request.app['runtime'].spotify_web
+    if not obj:
+        raise web.HTTPServiceUnavailable(text='Web API in avvio')
+    return obj
+
+
+async def spotify_status(request):
+    return web.json_response(web_api(request).status(), headers={'Cache-Control':'no-store'})
+
+
+async def spotify_login(request):
+    if not is_loopback(request):
+        raise web.HTTPForbidden(text='Apri http://127.0.0.1:8080 sul telefono per il login Spotify')
+    return web.HTTPFound(web_api(request).auth_url())
+
+
+async def spotify_callback(request):
+    if not is_loopback(request):
+        raise web.HTTPForbidden(text='OAuth callback deve essere locale')
+    if request.query.get('error'):
+        raise web.HTTPBadRequest(text='Login Spotify negato: ' + request.query.get('error',''))
+    await web_api(request).complete(request.query.get('code',''), request.query.get('state',''))
+    return web.HTTPFound('/?spotify_connected=1')
+
+
+async def spotify_playlists(request):
+    try:
+        offset = int(request.query.get('offset','0'))
+    except ValueError:
+        raise web.HTTPBadRequest(text='Offset non valido')
+    if not 0 <= offset <= 100000:
+        raise web.HTTPBadRequest(text='Offset fuori intervallo')
+    return web.json_response(await web_api(request).playlists(offset),
+            headers={'Cache-Control':'no-store'})
+
+
+async def spotify_logout(request):
+    if not is_loopback(request):
+        raise web.HTTPForbidden(text='Disconnessione solo da loopback')
+    origin = request.headers.get('Origin')
+    if origin and origin != f'{request.scheme}://{request.host}':
+        raise web.HTTPForbidden(text='Cross-origin request vietata')
+    web_api(request).disconnect()
+    return web.json_response({'connected':False})
+
+
+
+def parse_offset(request):
+    try:
+        value=int(request.query.get('offset','0'))
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(text='Offset non valido')
+    if not 0 <= value <= 100000:
+        raise web.HTTPBadRequest(text='Offset fuori intervallo')
+    return value
+
+async def spotify_tracks(request):
+    return web.json_response(await web_api(request).saved_tracks(parse_offset(request)),
+                             headers={'Cache-Control':'no-store'})
+
+async def spotify_albums(request):
+    return web.json_response(await web_api(request).saved_albums(parse_offset(request)),
+                             headers={'Cache-Control':'no-store'})
+
+async def spotify_search(request):
+    query=(request.query.get('q') or '').strip()
+    kind=(request.query.get('type') or 'track').strip()
+    return web.json_response(await web_api(request).search(query, kind, parse_offset(request)),
+                             headers={'Cache-Control':'no-store'})
+
+async def spotify_playlist_items(request):
+    return web.json_response(await web_api(request).playlist_items(
+        request.match_info['playlist_id'], parse_offset(request)),
+        headers={'Cache-Control':'no-store'})
+
+async def spotify_album_tracks(request):
+    return web.json_response(await web_api(request).album_tracks(
+        request.match_info['album_id'], parse_offset(request)),
+        headers={'Cache-Control':'no-store'})
+
+def make_app():
+    app = web.Application()
+    app.router.add_get('/', index)
+    app.router.add_get('/health', health)
+    app.router.add_get('/debug/audio', capture_probe)
+    app.router.add_get('/debug/wav-header', debug_wav_header)
+    app.router.add_get('/events', events)
+    app.router.add_post('/api/control', control)
+    app.router.add_get('/api/queue', get_queue)
+    app.router.add_get('/api/spotify/status', spotify_status)
+    app.router.add_get('/api/spotify/playlists', spotify_playlists)
+    app.router.add_get('/api/spotify/tracks', spotify_tracks)
+    app.router.add_get('/api/spotify/albums', spotify_albums)
+    app.router.add_get('/api/spotify/search', spotify_search)
+    app.router.add_get('/api/spotify/playlists/{playlist_id}/items', spotify_playlist_items)
+    app.router.add_get('/api/spotify/albums/{album_id}/tracks', spotify_album_tracks)
+    app.router.add_get('/auth/spotify/start', spotify_login)
+    app.router.add_get('/auth/spotify/callback', spotify_callback)
+    app.router.add_post('/api/spotify/disconnect', spotify_logout)
+    app.router.add_get('/live.wav', live_wav)
+    app.router.add_post('/api/wav/release', wav_release)
+    app.router.add_get('/api/wav/clock', wav_clock)
+    app.router.add_static('/static/', WEB, show_index=False)
+    app.on_startup.append(startup)
+    app.on_cleanup.append(cleanup)
+    return app
+
+
+if __name__ == '__main__':
+    web.run_app(make_app(), host=HOST, port=PORT, access_log=None)

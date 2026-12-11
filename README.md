@@ -10,7 +10,7 @@
 - `scripts/run.sh`, `scripts/stop.sh`: avvio e arresto controllato.
 
 ## Prima di compilare
-1. Il repository remoto previsto è `https://github.com/Vins98/teslaudio.git`. Non caricare credenziali.
+1. Crea **tu** un repository GitHub pubblico, es. `https://github.com/TUO-ACCOUNT/teslaudio.git`. Non è stato creato un repository remoto in automatico. Carica **il contenuto della cartella principale** di questo ZIP (`server/`, `scripts/`, `app/`, ...). **Non caricare credenziali**.
 2. Apri questa cartella in Android Studio (AGP 8.7.3, Kotlin 2.0.21, compileSdk 35, JDK 17). Non è incluso il JAR del Gradle Wrapper: usa la distribuzione Gradle dell'IDE o genera il wrapper con Gradle 8.9.
 3. Compila e installa l'app. È un progetto sorgente, **non un APK già compilato**. Non è stato possibile testarlo su un Samsung reale in questo ambiente.
 

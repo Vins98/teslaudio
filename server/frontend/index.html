@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d11">
+  <title>Teslaudio v0.9 · Tesla display</title>
+  <link rel="icon" href="/static/icons/favicon.ico?v=090" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/teslaudio-32.png?v=090">
+  <link rel="apple-touch-icon" href="/static/icons/teslaudio-180.png?v=090">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/style.css?v=090">
+</head>
+<body>
+  <main class="app-shell">
+    <section class="player-panel" aria-label="Player Spotify">
+      <header class="brand"><img class="brand-mark" src="/static/icons/teslaudio-icon-512.png" alt="" width="42" height="42"><span class="brand-wordmark">Tesl<span>audio</span></span><span class="version">v0.9</span></header>
+      <div class="player-center">
+        <img class="cover" id="cover" src="/static/artwork.png" alt="Copertina del brano">
+        <div class="track-info"><h1 id="title">Spotify Live</h1><p class="sub" id="artist">Teslaudio · Soloist</p></div>
+      </div>
+      <div class="player-controls" aria-label="Controlli riproduzione Spotify">
+        <div class="seek-wrap">
+          <input id="seek" class="media-range seek-range" type="range" min="0" max="1000" value="0" step="1" aria-label="Posizione del brano" disabled>
+          <div class="timecodes"><time id="elapsed">0:00</time><time id="duration">0:00</time></div>
+        </div>
+        <div class="transport-controls">
+          <button id="previous" class="transport-btn" type="button" aria-label="Ricomincia il brano, premi due volte per il precedente" title="Una volta: ricomincia · Due volte: brano precedente">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14M19 6 9 12l10 6V6Z"/></svg>
+          </button>
+          <button id="toggle" class="transport-btn primary-transport" type="button" aria-label="Avvia riproduzione" aria-pressed="false" title="Play / Pausa">
+            <svg id="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7V5Z"/></svg>
+            <svg id="pause-icon" class="icon-hidden" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+          </button>
+          <button id="next" class="transport-btn" type="button" aria-label="Brano successivo" title="Brano successivo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 6 10 6-10 6V6ZM19 5v14"/></svg>
+          </button>
+        </div>
+        <div class="volume-control">
+          <svg class="volume-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5ZM15 9a5 5 0 0 1 0 6M18 6a9 9 0 0 1 0 12"/></svg>
+          <input id="volume" class="media-range" type="range" min="0" max="100" step="1" value="100" aria-label="Volume Spotify Connect">
+          <span id="volume-value" class="volume-number">—</span>
+        </div>
+        <div class="player-footer"><span id="status" role="status"><span class="connect-spinner" aria-hidden="true"></span><span id="status-text">Connessione WAV automatica…</span></span><button id="disconnect" class="disconnect-btn" type="button" title="Disconnette WAV e mette Spotify in pausa" aria-label="Disconnetti audio e metti Spotify in pausa" hidden>Disconnetti</button></div>
+      </div>
+      <details class="debug-panel"><summary>Diagnostica</summary><p><a href="/debug/audio" target="_blank" rel="noopener">Test sorgente audio (JSON)</a></p><pre id="diagnostics"></pre></details>
+    </section>
+    <section class="content-panel" aria-label="Esplora Spotify">
+      <nav class="content-tabs" aria-label="Sezioni Teslaudio" role="tablist">
+        <button type="button" class="tab active" id="tab-queue" role="tab" aria-selected="true" aria-controls="view-queue" data-view="queue">Coda</button>
+        <button type="button" class="tab" id="tab-playlists" role="tab" aria-selected="false" aria-controls="view-playlists" data-view="playlists">Playlist</button>
+        <button type="button" class="tab" id="tab-tracks" role="tab" aria-selected="false" aria-controls="view-tracks" data-view="tracks">Preferiti</button>
+        <button type="button" class="tab" id="tab-albums" role="tab" aria-selected="false" aria-controls="view-albums" data-view="albums">Album</button>
+        <button type="button" class="tab" id="tab-search" role="tab" aria-selected="false" aria-controls="view-search" data-view="search">Cerca</button>
+      </nav>
+      <div class="views">
+        <div class="tab-view active" id="view-queue" role="tabpanel" aria-labelledby="tab-queue">
+  <section class="queue-panel" aria-label="Coda Spotify">
+    <div class="queue-head"><h2>Coda Spotify</h2><button type="button" class="small-btn" id="queue-refresh">Aggiorna</button></div>
+    <p class="queue-meta" id="queue-status" role="status">In attesa di Soloist…</p>
+    <div class="queue-group"><h3>PROSSIMI BRANI</h3><ol class="queue-list" id="queue-upcoming"></ol></div>
+    <details class="queue-group"><summary>Brani precedenti</summary><ol class="queue-list" id="queue-previous"></ol></details>
+    <form class="queue-add" id="queue-form">
+      <input id="queue-uri" aria-label="Link o URI Spotify del brano" placeholder="Link Spotify al brano / spotify:track:…" autocomplete="off" required>
+      <button type="submit">Aggiungi</button>
+    </form>
+    <p class="queue-meta" id="queue-message" role="status"></p>
+  </section>
+
+        </div>
+        <div class="tab-view" id="view-playlists" role="tabpanel" aria-labelledby="tab-playlists" hidden>
+  <section class="playlist-panel" aria-label="Le tue playlist Spotify">
+    <div class="playlist-head"><h2>Le tue playlist</h2><button id="playlist-connect" class="small-btn" type="button">Collega Spotify</button></div>
+    <p id="playlist-status" class="playlist-note" role="status">Verifica collegamento Web API…</p>
+    <div id="playlist-list" class="playlist-list"></div>
+    <section id="playlist-detail" class="library-detail" hidden aria-label="Brani della playlist">
+       <div class="library-head"><button type="button" id="playlist-back" class="small-btn">← Playlist</button><h3 id="playlist-detail-title">Brani</h3></div>
+       <p class="playlist-note" id="playlist-detail-status"></p>
+       <div id="playlist-detail-list" class="library-list"></div>
+       <button class="small-btn" id="playlist-detail-more" type="button" hidden>Carica altri brani</button>
+    </section>
+    <div class="playlist-actions">
+      <button id="playlist-more" class="small-btn" type="button" hidden>Carica altre</button>
+      <button id="playlist-reload" class="small-btn" type="button" hidden>Aggiorna</button>
+      <button id="playlist-disconnect" class="small-btn" type="button" hidden>Disconnetti</button>
+    </div>
+    <p class="playlist-note">La lista usa Spotify Web API. Riproduzione e audio lossless restano gestiti da Soloist. Collega l'account dal browser del telefono all'indirizzo 127.0.0.1.</p>
+  </section>
+        </div>
+        <div class="tab-view" id="view-tracks" role="tabpanel" aria-labelledby="tab-tracks" hidden>
+          <section class="library-section">
+            <div class="library-head"><h2>Brani che ti piacciono</h2><button id="tracks-reload" class="small-btn" type="button">Aggiorna</button></div>
+            <p class="playlist-note" id="tracks-status">Caricamento libreria…</p>
+            <div id="tracks-list" class="library-list"></div>
+            <button type="button" id="tracks-more" class="small-btn" hidden>Carica altri brani</button>
+          </section>
+        </div>
+        <div class="tab-view" id="view-albums" role="tabpanel" aria-labelledby="tab-albums" hidden>
+          <section class="library-section">
+            <div class="library-head"><h2>Album salvati</h2><button id="albums-reload" class="small-btn" type="button">Aggiorna</button></div>
+            <p class="playlist-note" id="albums-status">Caricamento libreria…</p>
+            <div id="albums-list" class="library-list"></div>
+            <button type="button" id="albums-more" class="small-btn" hidden>Carica altri album</button>
+            <section id="album-detail" class="library-detail" hidden>
+              <div class="library-head"><button id="album-back" class="small-btn" type="button">← Album</button><h3 id="album-detail-title">Brani</h3></div>
+              <p id="album-detail-status" class="playlist-note"></p>
+              <div id="album-detail-list" class="library-list"></div>
+              <button id="album-detail-more" class="small-btn" type="button" hidden>Carica altri brani</button>
+            </section>
+          </section>
+        </div>
+        <div class="tab-view" id="view-search" role="tabpanel" aria-labelledby="tab-search" hidden>
+          <section class="library-section">
+            <h2>Cerca su Spotify</h2>
+            <form id="search-form" class="library-search">
+              <input id="search-text" type="search" placeholder="Brano, album o artista…" minlength="2" maxlength="120" required aria-label="Cerca su Spotify">
+              <select id="search-kind" aria-label="Tipo di ricerca"><option value="track">Brani</option><option value="album">Album</option><option value="artist">Artisti</option></select>
+              <button type="submit" class="small-btn">Cerca</button>
+            </form>
+            <p class="playlist-note" id="search-status">Cerca un artista, album o brano.</p>
+            <div id="search-list" class="library-list"></div>
+            <button type="button" class="small-btn" id="search-more" hidden>Altri risultati</button>
+          </section>
+        </div>
+      </div>
+    </section>
+    <audio id="audio" preload="none" playsinline hidden></audio>
+  </main>
+  <script type="module" src="/static/app.js?v=090"></script>
+</body>
+</html>
