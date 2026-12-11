@@ -55,14 +55,18 @@ class SpotifyDiscovery(private val context: Context) {
                             if(bridge.start()){
                                 hotspotBridge=bridge
                                 currentPort=port
-                                state("Hotspot: "+bridge.status+" · Controlla da laptop http://"+
-                                    bridge.ip+":"+bridge.port+"/zc?action=getInfo")
                             }else{
                                 state("Hotspot: "+bridge.status)
                             }
                         }else{
                             register(port)
                         }
+                    }
+                    hotspotBridge?.let { bridge ->
+                        val summary="Hotspot: "+bridge.status+
+                            " · Endpoint di verifica http://"+bridge.ip+":"+bridge.port+"/zc?action=getInfo"
+                        val preferences=context.getSharedPreferences(TeslaVpnService.PREF,Context.MODE_PRIVATE)
+                        if(preferences.getString("spotify_discovery","") != summary) state(summary)
                     }
                 }
                 try{Thread.sleep(6000)}catch(_:InterruptedException){break}
