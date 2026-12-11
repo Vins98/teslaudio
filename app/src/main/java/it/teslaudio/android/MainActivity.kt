@@ -47,6 +47,7 @@ class MainActivity: Activity() {
     private lateinit var networkLabel:TextView
     private lateinit var termuxLabel:TextView
     private lateinit var optionalWarning:TextView
+    private lateinit var homeClientWarning:TextView
     private lateinit var keyField:EditText
     private lateinit var clientField:EditText
     private lateinit var homePage:LinearLayout
@@ -61,7 +62,7 @@ class MainActivity: Activity() {
         mkdir -p ~/.termux
         touch ~/.termux/termux.properties
         sed -i '/^allow-external-apps=/d' ~/.termux/termux.properties
-        printf '%s\\n' 'allow-external-apps=true' >> ~/.termux/termux.properties
+        printf '%s\n' 'allow-external-apps=true' >> ~/.termux/termux.properties
     """.trimIndent()
     private var lastError: String? = null
     private var running=false
@@ -140,7 +141,7 @@ class MainActivity: Activity() {
         termuxTab.setOnClickListener{showPage(2)}
         status=label("Pronto a configurare",27f,Color.WHITE,true)
         homePage.addView(status)
-        gap(outer,9)
+        gap(homePage,9)
         message=label("Streaming lossless dal tuo Samsung alla Tesla.",14f,muted)
         homePage.addView(message)
         gap(homePage,22)
@@ -165,6 +166,13 @@ class MainActivity: Activity() {
         }
         connection.addView(networkButtons)
         homePage.addView(connection)
+        homeClientWarning=label("ⓘ Spotify Client ID non configurato. Apri Impostazioni per abilitare playlist, libreria e ricerca.",12f,Color.rgb(236,190,103)).apply {
+            setPadding(dp(13),dp(13),dp(13),dp(13))
+            background=rounded(Color.rgb(38,39,34),12)
+            setOnClickListener{showPage(1)}
+        }
+        homePage.addView(homeClientWarning)
+        gap(homePage,12)
         settingsPage.addView(label("Impostazioni",26f,Color.WHITE,true))
         gap(settingsPage,8)
         settingsPage.addView(label("Gestisci le credenziali Spotify e i permessi di integrazione.",13f,muted))
@@ -319,7 +327,6 @@ class MainActivity: Activity() {
             "● RUN_COMMAND autorizzato · guida disponibile se serve"
             else "○ RUN_COMMAND non autorizzato · completare la configurazione"
         termuxPermissionHint.setTextColor(if(granted)accent else muted)
-        if(granted && selectedPage==2)showPage(1)
     }
 
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
@@ -381,6 +388,7 @@ class MainActivity: Activity() {
         termuxLabel.text=if(installed)"● Termux · Installato" else "○ Termux · Da installare"
         termuxLabel.setTextColor(if(installed)accent else muted)
         optionalWarning.visibility=if(vault.read("client").isBlank())View.VISIBLE else View.GONE
+        homeClientWarning.visibility=optionalWarning.visibility
         updateNetwork()
         val install=prefs.getBoolean("installed",false)
         installLabel.text=if(install)"● Backend · Configurato" else "○ Backend · Prima installazione necessaria"
