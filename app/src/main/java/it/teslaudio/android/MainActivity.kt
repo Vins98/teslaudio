@@ -32,6 +32,8 @@ class MainActivity: Activity() {
         const val REPO_URL = "https://github.com/Vins98/teslaudio.git"
         const val TESLA_URL = "http://6.6.6.6:8080"
         const val ACTION_CONFIRM_STOP = "it.teslaudio.android.CONFIRM_STOP"
+        const val ACTION_AUTOMATION_START = "it.teslaudio.android.action.START"
+        const val ACTION_AUTOMATION_STOP = "it.teslaudio.android.action.STOP"
     }
     private val accent=Color.rgb(30,215,96)
     private val bg=Color.rgb(10,12,16)
@@ -82,6 +84,7 @@ class MainActivity: Activity() {
     private var pendingTermuxStart=false
     private var batteryPromptedForStart=false
     private var batterySettingsPending=false
+    private var pendingAutomationStop=false
     private var running=false
     private var startupQueued=false
     private var pendingStartup=false
@@ -292,6 +295,24 @@ class MainActivity: Activity() {
         permissionInfo.addView(batterySettingsButton)
         batterySettingsButton.setOnClickListener{showBatteryDialog(false)}
         settingsPage.addView(permissionInfo)
+        val automationCard=card()
+        automationCard.addView(label("AUTOMAZIONI",12f,accent,true))
+        gap(automationCard,12)
+        automationCard.addView(label("Scorciatoie launcher, Tasker e Routine Samsung",14f,Color.WHITE,true))
+        gap(automationCard,8)
+        automationCard.addView(label("Consenti alle app esterne di avviare e arrestare Teslaudio senza ulteriori conferme dopo la configurazione iniziale. Qualsiasi app in grado di inviare questi intent espliciti potrà controllare Teslaudio.",12f,muted))
+        gap(automationCard,10)
+        val allowAutomations=CheckBox(this).apply{
+            text="Abilita comandi esterni"
+            setTextColor(Color.WHITE)
+            isChecked=prefs.getBoolean("automation_enabled",false)
+        }
+        automationCard.addView(allowAutomations)
+        allowAutomations.setOnCheckedChangeListener{_,checked->
+            prefs.edit().putBoolean("automation_enabled",checked).apply()
+            toast(if(checked)"Automazioni abilitate" else "Automazioni disabilitate")
+        }
+        settingsPage.addView(automationCard)
 
         termuxPage.addView(label("Configura Termux",25f,Color.WHITE,true))
         gap(termuxPage,10)
@@ -331,7 +352,7 @@ class MainActivity: Activity() {
         setContentView(ScrollView(this).apply{isFillViewport=true;addView(outer)})
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),200)
-        handler.post { handleNotificationIntent(intent) }
+        handler.post { handleLaunchAction(intent) }
     }
     private fun hasTermuxPermission():Boolean =
         checkSelfPermission("com.termux.permission.RUN_COMMAND")==PackageManager.PERMISSION_GRANTED
@@ -542,6 +563,19 @@ class MainActivity: Activity() {
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
+                if(pendingAutomationStop) {
+                    pendingAutomationStop=false
+                    if(healthy && phase!=BackendPhase.STOPPING) {
+                        setPhase(BackendPhase.RUNNING)
+                        stopTeslaudio()
+                        return@post
+                    }
+                    if(!healthy) {
+                        setPhase(BackendPhase.STOPPED)
+                        status.text="Teslaudio già arrestato"
+                        message.text="Il backend non è attivo."
+                    }
+                }
                 if(phase==BackendPhase.STOPPING) {
                     // Ignore a stale positive /health while termination is in progress.
                     if(stopAcknowledged && !healthy) {
@@ -654,9 +688,12 @@ class MainActivity: Activity() {
 
     private fun continueStartAfterPermissions() {
         if(phase!=BackendPhase.STARTING)return
-        if(!batteryPromptedForStart) {
+        if(!batteryPromptedForStart && !prefs.getBoolean("battery_onboarding_shown",false)) {
             batteryPromptedForStart=true
-            if(showBatteryDialog(true))return
+            prefs.edit().putBoolean("battery_onboarding_shown",true).apply()
+            // Existing installations have already been configured; don't interrupt
+            // their first unattended automation with a power-settings prompt.
+            if(!prefs.getBoolean("installed",false) && showBatteryDialog(true))return
         }
         continueStartAfterBattery()
     }
@@ -791,6 +828,60 @@ class MainActivity: Activity() {
         progressSpinner.visibility=View.GONE
         serviceStartAt=0L
     }
+    private fun handleLaunchAction(received:Intent?) {
+        val requestedAction=received?.action ?: return
+        if(requestedAction!=ACTION_AUTOMATION_START && requestedAction!=ACTION_AUTOMATION_STOP) {
+            handleNotificationIntent(received)
+            return
+        }
+        // Consume once: rotating or restoring the Activity must not replay it.
+        received.action=Intent.ACTION_MAIN
+        showPage(0)
+        if(!prefs.getBoolean("automation_enabled",false)) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Abilitare le automazioni?")
+                .setMessage("Le scorciatoie e le app esterne (Tasker, Routine) potranno avviare e arrestare Teslaudio senza chiedere conferma ogni volta. Questa autorizzazione è disattivabile in Impostazioni → Automazioni.")
+                .setPositiveButton("Abilita"){_,_->
+                    prefs.edit().putBoolean("automation_enabled",true).apply()
+                    // Refresh the settings toggle when revisiting the activity.
+                    dispatchAutomationAction(requestedAction)
+                }
+                .setNegativeButton("Annulla",null)
+                .show()
+            return
+        }
+        dispatchAutomationAction(requestedAction)
+    }
+
+    private fun dispatchAutomationAction(action:String) {
+        if(action==ACTION_AUTOMATION_STOP) {
+            // A cold-started Activity has not yet polled /health.
+            // Stop only after the backend health check confirms it is active.
+            pendingAutomationStop=true
+            refresh()
+        } else if(action==ACTION_AUTOMATION_START) {
+            // Prevent accidentally launching a second Debian process if the UI
+            // has not yet completed its first /health request.
+            pool.execute {
+                val healthy=try {
+                    val connection=URL("http://127.0.0.1:8080/health").openConnection() as HttpURLConnection
+                    connection.connectTimeout=850
+                    connection.readTimeout=850
+                    val live=connection.responseCode==200
+                    connection.disconnect()
+                    live
+                }catch(_:Exception){false}
+                handler.post {
+                    if(healthy) {
+                        setPhase(BackendPhase.RUNNING)
+                        status.text="Teslaudio già in esecuzione"
+                        status.setTextColor(accent)
+                    }else if(phase==BackendPhase.STOPPED) startTeslaudio()
+                }
+            }
+        }
+    }
+
     private fun handleNotificationIntent(received:Intent?) {
         if(received?.action!=ACTION_CONFIRM_STOP)return
         // Consume this launch request: activity recreation must not re-open dialog.
@@ -812,7 +903,7 @@ class MainActivity: Activity() {
     override fun onNewIntent(newIntent:Intent?) {
         super.onNewIntent(newIntent)
         setIntent(newIntent)
-        handleNotificationIntent(newIntent)
+        handleLaunchAction(newIntent)
     }
 
     override fun onResume() {super.onResume();refreshTermuxNavigation();handler.post(ticker)}
