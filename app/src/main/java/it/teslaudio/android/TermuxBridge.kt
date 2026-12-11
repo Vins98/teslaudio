@@ -45,13 +45,13 @@ object TermuxBridge {
             teslaudio_progress() {
                 echo "[Teslaudio] $*" 
                 local payload
-                payload="$(printf %s "$*" | base64 | tr '+/' '-_' | tr -d '=\\n')"
-                ( exec 3<>/dev/tcp/127.0.0.1/$TESLAUDIO_PROGRESS_PORT
-                  printf 'GET /progress/%s/%s HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' "$TESLAUDIO_PROGRESS_TOKEN" "$payload" >&3
+                payload="$(printf %s "$*" | base64 | tr '+/' '-_' | tr -d '=\n')"
+                ( exec 3<>/dev/tcp/127.0.0.1/${'$'}TESLAUDIO_PROGRESS_PORT
+                  printf 'GET /progress/%s/%s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' "${'$'}TESLAUDIO_PROGRESS_TOKEN" "$payload" >&3
                   exec 3>&-
                 ) 2>/dev/null || true
             }
-            trap 'teslaudio_progress "Errore durante preparazione Termux (riga $LINENO, exit $?)"' ERR
+            trap 'teslaudio_progress "Errore durante preparazione Termux (riga ${'$'}LINENO, exit $?)"' ERR
             teslaudio_progress "Verifica delle dipendenze Termux: git, proot-distro..."
             pkg install -y git proot-distro
             teslaudio_progress "Controllo delle distribuzioni proot già installate..."
@@ -63,19 +63,19 @@ object TermuxBridge {
                 teslaudio_progress "Distribuzione Debian installata."
             fi
             teslaudio_progress "Avvio Debian esistente e verifica delle dipendenze..."
-            proot-distro login debian -- /bin/bash -s <<'TESLAUDIO_DEBIAN_SETUP'
+            proot-distro login debian -- /usr/bin/env TESLAUDIO_PROGRESS_PORT='$progressPort' TESLAUDIO_PROGRESS_TOKEN='$progressToken' /bin/bash -s <<'TESLAUDIO_DEBIAN_SETUP'
             set -Eeuo pipefail
             export DEBIAN_FRONTEND=noninteractive
             teslaudio_progress() {
                 echo "[Teslaudio] $*"
                 local payload
-                payload="$(printf %s "$*" | base64 | tr '+/' '-_' | tr -d '=\\n')"
-                ( exec 3<>/dev/tcp/127.0.0.1/$TESLAUDIO_PROGRESS_PORT
-                  printf 'GET /progress/%s/%s HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' "$TESLAUDIO_PROGRESS_TOKEN" "$payload" >&3
+                payload="$(printf %s "$*" | base64 | tr '+/' '-_' | tr -d '=\n')"
+                ( exec 3<>/dev/tcp/127.0.0.1/${'$'}TESLAUDIO_PROGRESS_PORT
+                  printf 'GET /progress/%s/%s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' "${'$'}TESLAUDIO_PROGRESS_TOKEN" "$payload" >&3
                   exec 3>&-
                 ) 2>/dev/null || true
             }
-            trap 'teslaudio_progress "Errore durante setup Debian (riga $LINENO, exit $?)"' ERR
+            trap 'teslaudio_progress "Errore durante setup Debian (riga ${'$'}LINENO, exit $?)"' ERR
             teslaudio_progress "Debian avviata. Aggiornamento degli indici apt..."
             apt-get update -qq
             teslaudio_progress "Verifica pacchetti Debian: git e certificati..."
@@ -94,7 +94,7 @@ object TermuxBridge {
                 before="$(git rev-parse HEAD)"
                 if git pull --ff-only; then
                     after="$(git rev-parse HEAD)"
-                    [[ "$before" == "$after" ]] && changed=0 || changed=1
+                    [[ "${'$'}before" == "${'$'}after" ]] && changed=0 || changed=1
                 else
                     teslaudio_progress "GitHub non raggiungibile: utilizzo il codice già installato."
                     changed=0
@@ -108,7 +108,7 @@ object TermuxBridge {
                 printf 'SPOTIFY_CLIENT_ID=%q\n' "$(printf %s '$c' | base64 -d)"
             } > /root/.config/teslaudio/credentials.env
             chmod 600 /root/.config/teslaudio/credentials.env
-            if [[ "$changed" == 1 || ! -x /root/teslaudio/server/.venv/bin/python || ! -x /root/.local/bin/soloist ]]; then
+            if [[ "${'$'}changed" == 1 || ! -x /root/teslaudio/server/.venv/bin/python || ! -x /root/.local/bin/soloist ]]; then
                 teslaudio_progress "Installazione Python, ambiente virtuale e Spotify Soloist..."
                 bash /root/teslaudio/scripts/install.sh
                 teslaudio_progress "Dipendenze Python e Soloist configurati."
