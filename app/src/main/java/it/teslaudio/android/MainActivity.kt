@@ -442,7 +442,10 @@ class MainActivity: Activity() {
         val discovery=getSharedPreferences(TeslaVpnService.PREF,MODE_PRIVATE)
         val multicast=discovery.getBoolean("multicast_lock",false)
         val multicastError=discovery.getString("multicast_error","").orEmpty()
+        val zeroconfStatus=discovery.getString("spotify_discovery","").orEmpty()
         discoveryLabel.text=when {
+            zeroconfStatus.isNotBlank() -> "Spotify Connect · $zeroconfStatus" +
+                (if(multicast)"\n● Multicast Wi-Fi abilitato" else "")
             multicast -> "● Discovery Wi-Fi · Ricezione multicast abilitata (sperimentale)"
             multicastError.isNotBlank() -> "○ Discovery Wi-Fi · Errore MulticastLock: $multicastError"
             else -> "○ Discovery Wi-Fi · Servizio non attivo"
