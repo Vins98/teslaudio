@@ -131,7 +131,7 @@ object TermuxBridge {
         # proot-distro 5.x tracks each session by its proot PID.
         echo '[Teslaudio] Ricerca della sessione Debian di Teslaudio...'
         sessions="$(proot-distro ps)"
-        targets="$(printf '%s\\n' "$sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        targets="$(printf '%s\n' "$sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
         if [ -z "$targets" ]; then
             echo '[Teslaudio] Nessuna sessione Teslaudio attiva; non tocco le altre sessioni Debian.'
             exit 0
@@ -146,7 +146,7 @@ object TermuxBridge {
             current="$(proot-distro ps)"
             remaining=0
             for pid in $targets; do
-                if printf '%s\\n' "$current" | awk -v p="$pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
+                if printf '%s\n' "$current" | awk -v p="$pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
                     remaining=1
                 fi
             done
@@ -155,13 +155,13 @@ object TermuxBridge {
         done
         current="$(proot-distro ps)"
         for pid in $targets; do
-            if printf '%s\\n' "$current" | awk -v p="$pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
+            if printf '%s\n' "$current" | awk -v p="$pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
                 echo "[Teslaudio] Sessione ancora attiva: KILL del solo PID $pid."
                 proot-distro kill --signal KILL "$pid"
             fi
         done
         current="$(proot-distro ps)"
-        if printf '%s\\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
+        if printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
             echo '[Teslaudio] Errore: sessione ancora presente dopo KILL.' >&2
             exit 3
         fi
