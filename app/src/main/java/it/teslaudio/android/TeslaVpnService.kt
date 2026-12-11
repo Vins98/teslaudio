@@ -65,11 +65,11 @@ class TeslaVpnService : VpnService() {
         // inside MainActivity. It never directly kills playback from a tap.
         val openIntent=Intent(this,MainActivity::class.java).apply {
             action=Intent.ACTION_MAIN
-            flags=Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val confirmStopIntent=Intent(this,MainActivity::class.java).apply {
             action=MainActivity.ACTION_CONFIRM_STOP
-            flags=Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val openPending=PendingIntent.getActivity(this,101,openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
