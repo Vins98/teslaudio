@@ -1,3 +1,9 @@
+## Android · automazioni e release
+
+- Scorciatoie launcher **Avvia / Arresta** e azioni Tasker / Routine Samsung: [docs/AUTOMATIONS.md](docs/AUTOMATIONS.md).
+- Prima release Android firmata con certificato dedicato, workflow GitHub e istruzioni per i secret: [docs/RELEASING.md](docs/RELEASING.md).
+- Le automazioni esterne devono essere abilitate una volta in **Impostazioni → Automazioni**. La firma release è diversa da quella debug; l'installazione della prima APK release potrebbe richiedere la disinstallazione della debug.
+
 ## Hotspot Spotify discovery — UDP 5353 (diagnostica)
 
 Il relay HTTP `/zc?action=getInfo` è stato verificato dal laptop attraverso l'hotspot, ma `avahi-browse -rt _spotify-connect._tcp` non mostra alcun annuncio. Nel bridge precedente il mittente mDNS usava una porta UDP effimera: una risposta mDNS deve invece provenire da **UDP 5353** (RFC 6762). Il bridge ora utilizza un socket multicast condiviso, associato a UDP 5353, per ricevere le query e inviare risposte e annunci, e mantiene contatori `TX` / `RX` visibili nella Home.
