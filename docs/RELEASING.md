@@ -28,7 +28,7 @@ Crea questi quattro secret in **GitHub → Settings → Secrets and variables �
 
 | Nome secret | Valore |
 |---|---|
-| `TESLAUDIO_KEYSTORE_BASE64` | Output di `base64 < teslaudio-release.jks | tr -d '\\n'` (deve essere un'unica riga) |
+| `TESLAUDIO_KEYSTORE_BASE64` | Output di `base64 < teslaudio-release.jks | tr -d '\n'` (deve essere un'unica riga) |
 | `TESLAUDIO_KEYSTORE_PASSWORD` | Password del keystore |
 | `TESLAUDIO_KEY_ALIAS` | `teslaudio` |
 | `TESLAUDIO_KEY_PASSWORD` | Password della chiave (può coincidere con quella del keystore) |
