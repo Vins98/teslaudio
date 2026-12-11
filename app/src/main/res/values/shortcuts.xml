@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_start_short">Avvia</string>
+    <string name="shortcut_start_long">Avvia Teslaudio</string>
+    <string name="shortcut_stop_short">Arresta</string>
+    <string name="shortcut_stop_long">Arresta Teslaudio</string>
+</resources>
