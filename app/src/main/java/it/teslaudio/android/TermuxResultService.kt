@@ -10,7 +10,11 @@ class TermuxResultService:Service() {
         val bundle=intent?.getBundleExtra("result")
         val exit=bundle?.getInt("exitCode",-999) ?: -999
         val internalError=bundle?.getInt("err",-1) ?: -1
-        val err=((bundle?.getString("stderr")?: "") + " " + (bundle?.getString("errmsg")?: "")).takeLast(1200)
+        val stderr=bundle?.getString("stderr").orEmpty()
+        val stdout=bundle?.getString("stdout").orEmpty()
+        val errMsg=bundle?.getString("errmsg").orEmpty()
+        val err=listOf("Termux: $errMsg", "stderr: $stderr", "stdout: $stdout")
+            .filter { it.substringAfter(": ").isNotBlank() }.joinToString("\\n").takeLast(6000)
         val kind=intent?.getStringExtra("kind")?:"unknown"
         getSharedPreferences("execution",MODE_PRIVATE).edit()
             .putString("kind",kind).putInt("exit",exit).putInt("internal_error",internalError)
