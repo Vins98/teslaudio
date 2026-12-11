@@ -174,7 +174,7 @@ class Runtime:
                     data = await response.json(content_type=None)
                     if isinstance(data, dict) and data.get('brandDisplayName') == 'Soloist' and data.get('remoteName') == SOLOIST_NAME:
                         return port
-            except (OSError, asyncio.TimeoutError, ValueError, Exception):
+            except Exception:
                 return None
         return None
 
@@ -198,17 +198,24 @@ class Runtime:
                     pass
                 self.zeroconf_port = None
                 continue
-            sem = asyncio.Semaphore(240)
-            # Prioritize the recent dynamic-port range; scan all ports in background.
-            ports = list(range(32768, 65536)) + list(range(1024, 32768))
-            tasks = [asyncio.create_task(self.probe_zeroconf_port(port, sem)) for port in ports]
+            sem = asyncio.Semaphore(160)
+            # Bounded worker pool avoids creating 64k async tasks on Android.
+            port_iter = iter(list(range(32768, 65536)) + list(range(1024, 32768)))
+            found = asyncio.Event()
+            async def worker():
+                while not found.is_set():
+                    try:
+                        port = next(port_iter)
+                    except StopIteration:
+                        return
+                    result = await self.probe_zeroconf_port(port, sem)
+                    if result and not found.is_set():
+                        self.zeroconf_port = result
+                        log.info('Discovered Soloist ZeroConf endpoint: /zc on port %d', result)
+                        found.set()
+            tasks = [asyncio.create_task(worker()) for _ in range(160)]
             try:
-                for future in asyncio.as_completed(tasks):
-                    port = await future
-                    if port:
-                        self.zeroconf_port = port
-                        log.info('Discovered Soloist ZeroConf endpoint: /zc on port %d', port)
-                        break
+                await asyncio.gather(*tasks)
             finally:
                 for task in tasks:
                     if not task.done():
