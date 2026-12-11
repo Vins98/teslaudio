@@ -126,46 +126,770 @@ object TermuxBridge {
     """.trimIndent() + "\n"
     fun shutdown() = """
         set -Eeuo pipefail
-        # The Termux command is a separate session. Do not kill *all* Debian
-        # sessions: the distro can belong to the user and host other projects.
-        # proot-distro 5.x tracks each session by its proot PID.
-        echo '[Teslaudio] Ricerca della sessione Debian di Teslaudio...'
+        echo '[Teslaudio] Arresto del processo Python tramite PID file...'
+        stop_result=0
+        proot-distro login debian -- /bin/bash /root/teslaudio/scripts/stop.sh || stop_result=${'?
+        echo "[Teslaudio] Esito stop.sh: $stop_result"
+        # Kill remaining Teslaudio proot sessions only, never the entire Debian distro.
         sessions="$(proot-distro ps)"
-        targets="$(printf '%s\n' "${'$'}sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
-        if [ -z "${'$'}targets" ]; then
-            echo '[Teslaudio] Nessuna sessione Teslaudio attiva; non tocco le altre sessioni Debian.'
-            exit 0
-        fi
-        for pid in ${'$'}targets; do
-            case "${'$'}pid" in *[!0-9]*|'') echo "PID proot non valido: ${'$'}pid" >&2; exit 2;; esac
-            echo "[Teslaudio] Arresto sessione proot PID ${'$'}pid (TERM)..."
-            # If it exits between ps and kill, that's already a successful stop.
-            proot-distro kill --signal TERM "${'$'}pid" || true
+        echo "[Teslaudio] Sessioni proot correnti:"
+        printf '%s\n' "$sessions"
+        targets="$(printf '%s\n' "$sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
         done
-        # Allow graceful termination before escalating for the same tracked PID.
-        for n in 1 2 3 4 5 6 7 8; do
+        for attempt in 1 2 3 4 5 6 7 8; do
             current="$(proot-distro ps)"
-            remaining=0
-            for pid in ${'$'}targets; do
-                if printf '%s\n' "${'$'}current" | awk -v p="${'$'}pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
-                    remaining=1
-                fi
-            done
-            [ "${'$'}remaining" = 0 ] && break
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
             sleep 1
         done
         current="$(proot-distro ps)"
-        for pid in ${'$'}targets; do
-            if printf '%s\n' "${'$'}current" | awk -v p="${'$'}pid" '$1==p && $2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
-                echo "[Teslaudio] Sessione ancora attiva: KILL del solo PID ${'$'}pid."
-                proot-distro kill --signal KILL "${'$'}pid"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
             fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}?
+        echo "[Teslaudio] Esito stop.sh: ${'stop_result"
+        # Kill remaining Teslaudio proot sessions only, never the entire Debian distro.
+        sessions="$(proot-distro ps)"
+        echo "[Teslaudio] Sessioni proot correnti:"
+        printf '%s\n' "$sessions"
+        targets="$(printf '%s\n' "$sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
         done
         current="$(proot-distro ps)"
-        if printf '%s\n' "${'$'}current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {found=1} END{exit !found}'; then
-            echo '[Teslaudio] Errore: sessione ancora presente dopo KILL.' >&2
-            exit 3
-        fi
-        echo '[Teslaudio] Sessione del backend terminata. Altre sessioni Debian preservate.'
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}stop_result"
+        # Kill remaining Teslaudio proot sessions only, never the entire Debian distro.
+        sessions="${'(proot-distro ps)"
+        echo "[Teslaudio] Sessioni proot correnti:"
+        printf '%s\n' "$sessions"
+        targets="$(printf '%s\n' "$sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}(proot-distro ps)"
+        echo "[Teslaudio] Sessioni proot correnti:"
+        printf '%s\n' "${'sessions"
+        targets="$(printf '%s\n' "$sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}sessions"
+        targets="${'(printf '%s\n' "$sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}(printf '%s\n' "${'sessions" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}sessions" | awk '${'2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}2=="debian" && index(${'0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'1}')"
+        for pid in $targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}1}')"
+        for pid in ${'targets; do
+            case "$pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}targets; do
+            case "${'pid" in *[!0-9]*|'') echo "PID proot non valido: $pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}pid" in *[!0-9]*|'') echo "PID proot non valido: ${'pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID $pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID ${'pid..."
+            proot-distro kill --signal TERM "$pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}pid..."
+            proot-distro kill --signal TERM "${'pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="$(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="${'(proot-distro ps)"
+            remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}(proot-distro ps)"
+            remaining="${'(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}(printf '%s\n' "${'current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}current" | awk '${'2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}2=="debian" && index(${'0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'1}')"
+            [ -z "$remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}1}')"
+            [ -z "${'remaining" ] && break
+            sleep 1
+        done
+        current="$(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}remaining" ] && break
+            sleep 1
+        done
+        current="${'(proot-distro ps)"
+        remaining="$(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}(proot-distro ps)"
+        remaining="${'(printf '%s\n' "$current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}(printf '%s\n' "${'current" | awk '$2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}current" | awk '${'2=="debian" && index($0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}2=="debian" && index(${'0,"/root/teslaudio/scripts/run.sh")>0 {print $1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'1}')"
+        for pid in $remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}1}')"
+        for pid in ${'remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot $pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot ${'pid..."
+            proot-distro kill --signal KILL "$pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}pid..."
+            proot-distro kill --signal KILL "${'pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=$stop_result" >&2
+        exit 9}pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Il backend potrebbe non appartenere a una sessione proot tracciata. stop.sh exit=${'stop_result" >&2
+        exit 9}stop_result" >&2
+        exit 9
     """.trimIndent() + "\n"
 }
