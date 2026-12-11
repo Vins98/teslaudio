@@ -49,6 +49,20 @@ class MainActivity: Activity() {
     private lateinit var optionalWarning:TextView
     private lateinit var keyField:EditText
     private lateinit var clientField:EditText
+    private lateinit var homePage:LinearLayout
+    private lateinit var settingsPage:LinearLayout
+    private lateinit var termuxPage:LinearLayout
+    private lateinit var homeTab:Button
+    private lateinit var settingsTab:Button
+    private lateinit var termuxTab:Button
+    private lateinit var termuxPermissionHint:TextView
+    private var selectedPage=0
+    private val termuxSetupCommand = """
+        mkdir -p ~/.termux
+        touch ~/.termux/termux.properties
+        sed -i '/^allow-external-apps=/d' ~/.termux/termux.properties
+        printf '%s\\n' 'allow-external-apps=true' >> ~/.termux/termux.properties
+    """.trimIndent()
     private var lastError: String? = null
     private var running=false
     private var startupQueued=false
@@ -105,13 +119,31 @@ class MainActivity: Activity() {
         brand.addView(label("YOUR MUSIC. YOUR DRIVE.",10f,muted,true))
         header.addView(brand)
         outer.addView(header)
-        gap(outer,27)
+        gap(outer,22)
+        val tabs=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
+        homeTab=button("Home")
+        settingsTab=button("⚙ Impostazioni")
+        termuxTab=button("Termux")
+        tabs.addView(homeTab, LinearLayout.LayoutParams(0,dp(45),1f).apply{rightMargin=dp(4)})
+        tabs.addView(settingsTab, LinearLayout.LayoutParams(0,dp(45),1.4f).apply{leftMargin=dp(4);rightMargin=dp(4)})
+        tabs.addView(termuxTab, LinearLayout.LayoutParams(0,dp(45),1f).apply{leftMargin=dp(4)})
+        outer.addView(tabs)
+        gap(outer,24)
+        homePage=vertical()
+        settingsPage=vertical()
+        termuxPage=vertical()
+        outer.addView(homePage)
+        outer.addView(settingsPage)
+        outer.addView(termuxPage)
+        homeTab.setOnClickListener{showPage(0)}
+        settingsTab.setOnClickListener{showPage(1)}
+        termuxTab.setOnClickListener{showPage(2)}
         status=label("Pronto a configurare",27f,Color.WHITE,true)
-        outer.addView(status)
+        homePage.addView(status)
         gap(outer,9)
         message=label("Streaming lossless dal tuo Samsung alla Tesla.",14f,muted)
-        outer.addView(message)
-        gap(outer,22)
+        homePage.addView(message)
+        gap(homePage,22)
         val connection=card()
         connection.addView(label("CONNESSIONE",12f,accent,true));gap(connection,14)
         termuxLabel=label("Termux · Verifica in corso",14f)
@@ -132,7 +164,11 @@ class MainActivity: Activity() {
             catch(_:Exception){startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))}
         }
         connection.addView(networkButtons)
-        outer.addView(connection)
+        homePage.addView(connection)
+        settingsPage.addView(label("Impostazioni",26f,Color.WHITE,true))
+        gap(settingsPage,8)
+        settingsPage.addView(label("Gestisci le credenziali Spotify e i permessi di integrazione.",13f,muted))
+        gap(settingsPage,20)
         val credentials=card()
         credentials.addView(label("CREDENZIALI SPOTIFY",12f,accent,true));gap(credentials,13)
         val keyRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
@@ -161,14 +197,14 @@ class MainActivity: Activity() {
         infoClient.setOnClickListener{showInfo("Spotify Client ID",
             "1. Apri Spotify Developer Dashboard.\n2. Crea un'app e copia il Client ID (non il Client Secret).\n3. Aggiungi questo Redirect URI: http://127.0.0.1:8080/auth/spotify/callback\n4. Collega l'account dal browser del Samsung, non dalla Tesla.",
             "https://developer.spotify.com/dashboard")}
-        outer.addView(credentials)
+        settingsPage.addView(credentials)
         val repositoryInfo=card()
         repositoryInfo.addView(label("CODICE TESLAUDIO",12f,accent,true))
         gap(repositoryInfo,9)
         repositoryInfo.addView(label("Repository ufficiale · Vins98/teslaudio",14f,Color.WHITE,true))
         gap(repositoryInfo,5)
         repositoryInfo.addView(label("Il codice viene scaricato e aggiornato automaticamente da GitHub. Non occorre configurare alcun indirizzo.",12f,muted))
-        outer.addView(repositoryInfo)
+        settingsPage.addView(repositoryInfo)
         val control=card()
         control.addView(label("CONTROLLO",12f,accent,true));gap(control,12)
         start=button("Avvia Teslaudio",true)
@@ -188,20 +224,115 @@ class MainActivity: Activity() {
         }
         start.setOnClickListener{startTeslaudio()}
         stop.setOnClickListener{stopTeslaudio()}
-        outer.addView(control)
+        homePage.addView(control)
+        val permissionInfo=card()
+        permissionInfo.addView(label("PERMESSI E AMBIENTE",12f,accent,true))
+        gap(permissionInfo,10)
+        termuxPermissionHint=label("Termux · Controllo autorizzazioni",13f,muted)
+        permissionInfo.addView(termuxPermissionHint)
+        gap(permissionInfo,11)
+        val openTermuxGuide=button("Apri guida Termux")
+        permissionInfo.addView(openTermuxGuide)
+        openTermuxGuide.setOnClickListener{showPage(2)}
+        settingsPage.addView(permissionInfo)
+
+        termuxPage.addView(label("Configura Termux",25f,Color.WHITE,true))
+        gap(termuxPage,10)
+        termuxPage.addView(label("Questi passaggi servono una sola volta per consentire a Teslaudio di avviare Debian da Android.",13f,muted))
+        gap(termuxPage,18)
         val setup=card()
-        setup.addView(label("PRIMA CONFIGURAZIONE DI TERMUX",12f,accent,true));gap(setup,11)
-        setup.addView(label("Apri Termux almeno una volta ed esegui:\n\nmkdir -p ~/.termux\necho 'allow-external-apps=true' >> ~/.termux/termux.properties\n\nPoi autorizza Teslaudio nelle impostazioni Android → App → Teslaudio → Permessi aggiuntivi → Esegui comandi in Termux.",13f,Color.WHITE))
-        addLink(setup,"Installa Termux · F-Droid","https://f-droid.org/packages/com.termux/")
-        addLink(setup,"Scarica Termux · GitHub","https://github.com/termux/termux-app/releases")
+        setup.addView(label("1 · ABILITA I COMANDI ESTERNI",12f,accent,true))
+        gap(setup,12)
+        setup.addView(label("Apri Termux, copia il comando seguente, incollalo nel terminale e premi Invio:",13f,Color.WHITE))
+        gap(setup,10)
+        val commandPreview=label(termuxSetupCommand,12f,Color.WHITE).apply {
+            typeface=Typeface.MONOSPACE
+            setPadding(dp(13),dp(13),dp(13),dp(13))
+            background=rounded(Color.rgb(38,43,51),12)
+            setTextIsSelectable(true)
+        }
+        setup.addView(commandPreview)
+        gap(setup,11)
+        val copyCommand=button("⧉ Copia comando Termux",true)
+        setup.addView(copyCommand)
+        copyCommand.setOnClickListener{copyText("Configurazione Termux",termuxSetupCommand)}
+        gap(setup,13)
+        setup.addView(label("2 · AUTORIZZA TESLAUDIO",12f,accent,true))
+        gap(setup,9)
+        setup.addView(label("Apri Impostazioni Android → App → Teslaudio → Permessi aggiuntivi → Esegui comandi nell'ambiente Termux. Concedi il permesso e torna all'app. Se hai appena cambiato termux.properties, riavvia Termux.",13f,Color.WHITE))
+        gap(setup,11)
+        val requestTermuxPermission=button("Richiedi permesso RUN_COMMAND")
+        setup.addView(requestTermuxPermission)
+        requestTermuxPermission.setOnClickListener{requestTermuxPermission()}
+        gap(setup,14)
+        setup.addView(label("SCARICA TERMUX",12f,accent,true))
+        gap(setup,8)
+        addLink(setup,"Termux · F-Droid","https://f-droid.org/packages/com.termux/")
+        addLink(setup,"Termux · GitHub","https://github.com/termux/termux-app/releases")
         addLink(setup,"Termux · Google Play","https://play.google.com/store/apps/details?id=com.termux")
-        outer.addView(setup)
-        gap(outer,15)
-        outer.addView(label("Rootless • Nessun dominio • Solo rete locale",12f,muted))
+        termuxPage.addView(setup)
+        gap(termuxPage,16)
+        termuxPage.addView(label("Rootless • Nessun dominio • Solo rete locale",12f,muted))
+        showPage(0)
         setContentView(ScrollView(this).apply{isFillViewport=true;addView(outer)})
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),200)
     }
+    private fun hasTermuxPermission():Boolean =
+        checkSelfPermission("com.termux.permission.RUN_COMMAND")==PackageManager.PERMISSION_GRANTED
+
+    private fun showPage(page:Int) {
+        selectedPage=page
+        homePage.visibility=if(page==0)View.VISIBLE else View.GONE
+        settingsPage.visibility=if(page==1)View.VISIBLE else View.GONE
+        termuxPage.visibility=if(page==2)View.VISIBLE else View.GONE
+        for((index,tab) in listOf(homeTab,settingsTab,termuxTab).withIndex()){
+            val active=index==page
+            tab.setTextColor(if(active)Color.BLACK else Color.WHITE)
+            tab.background=rounded(if(active)accent else Color.rgb(45,50,59),14)
+        }
+    }
+
+    private fun copyText(description:String, value:String) {
+        val clipboard=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(description,value))
+        toast("Copiato negli appunti")
+    }
+
+    private fun requestTermuxPermission(){
+        if(!TermuxBridge.installed(this)){
+            showError("Termux non installato","Installa Termux usando uno dei collegamenti in questa pagina, poi aprilo almeno una volta.")
+            return
+        }
+        if(hasTermuxPermission()){
+            toast("Permesso RUN_COMMAND già concesso")
+            refreshTermuxNavigation()
+            return
+        }
+        requestPermissions(arrayOf("com.termux.permission.RUN_COMMAND"),201)
+    }
+
+    private fun refreshTermuxNavigation(){
+        val granted=hasTermuxPermission()
+        termuxTab.visibility=if(granted)View.GONE else View.VISIBLE
+        termuxPermissionHint.text=if(granted)
+            "● RUN_COMMAND autorizzato · guida disponibile se serve"
+            else "○ RUN_COMMAND non autorizzato · completare la configurazione"
+        termuxPermissionHint.setTextColor(if(granted)accent else muted)
+        if(granted && selectedPage==2)showPage(1)
+    }
+
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==201){
+            refreshTermuxNavigation()
+            if(!hasTermuxPermission()){
+                showError("Permesso Termux non concesso",
+                    "L'autorizzazione RUN_COMMAND è necessaria per eseguire gli script di Teslaudio. Riapri Impostazioni Android → App → Teslaudio → Permessi aggiuntivi e autorizzala.")
+            }
+        }
+    }
+
     private fun showError(title:String,detail:String) {
         lastError="$title\\n$detail"
         status.text=title
@@ -246,6 +377,7 @@ class MainActivity: Activity() {
     }
     private fun refresh() {
         val installed=TermuxBridge.installed(this)
+        refreshTermuxNavigation()
         termuxLabel.text=if(installed)"● Termux · Installato" else "○ Termux · Da installare"
         termuxLabel.setTextColor(if(installed)accent else muted)
         optionalWarning.visibility=if(vault.read("client").isBlank())View.VISIBLE else View.GONE
@@ -315,27 +447,22 @@ class MainActivity: Activity() {
     }
     private fun startTeslaudio() {
         lastError=null
-        try {
-            saveCredentials(false)
-        } catch(e: Exception) {
-            showError("Salvataggio credenziali non riuscito", "Android Keystore non ha potuto salvare le chiavi. Verifica lo sblocco del telefono e riprova.\\n\\nDettaglio: ${e.javaClass.simpleName}: ${e.message}")
-            return
-        }
         if(!TermuxBridge.installed(this)) {
             showError("Termux non installato", "Non trovo il pacchetto com.termux sul telefono. Installa Termux da F-Droid, GitHub o Play Store, aprilo almeno una volta e torna in Teslaudio. Trovi i link nella sezione dedicata in basso.")
             return
         }
         if(vault.read("soloist").isBlank()) {
-            showError("Soloist API Key mancante", "La chiave SOLOIST_API_KEY è obbligatoria. Apri la sezione Credenziali Spotify, tocca il pulsante informazioni accanto alla chiave, incollala e premi Avvia Teslaudio.")
+            showPage(1)
+            showError("Soloist API Key mancante", "La chiave SOLOIST_API_KEY è obbligatoria. Apri Impostazioni, tocca il pulsante informazioni accanto alla chiave, incollala e premi Salva credenziali. Torna nella Home per avviare Teslaudio.")
             return
         }
         if(!hasNetwork()) {
             showError("Connessione locale non rilevata", "Il Samsung e la Tesla devono essere collegati alla stessa rete. Attiva l'hotspot del Samsung e collega la Tesla, oppure collega entrambi a una rete Wi-Fi esterna.\\n\\nSe l'hotspot è già attivo, One UI potrebbe non esporre la sua interfaccia alle API standard: apri le impostazioni hotspot, verifica che sia realmente attivo e riprova.")
             return
         }
-        if(checkSelfPermission("com.termux.permission.RUN_COMMAND")!=PackageManager.PERMISSION_GRANTED) {
-            try{requestPermissions(arrayOf("com.termux.permission.RUN_COMMAND"),201)}catch(_:Exception){}
-            showError("Permesso RUN_COMMAND necessario", "Android non ha ancora autorizzato Teslaudio a eseguire comandi in Termux. Accetta la richiesta di autorizzazione, oppure apri Impostazioni Android → App → Teslaudio → Permessi aggiuntivi → Esegui comandi in Termux.\\n\\nIn Termux devi anche impostare allow-external-apps=true in ~/.termux/termux.properties e riavviare la sessione.")
+        if(!hasTermuxPermission()) {
+            showPage(2)
+            showError("Permesso RUN_COMMAND necessario", "Android non ha ancora autorizzato Teslaudio a eseguire comandi in Termux. Nella pagina Termux puoi copiare il comando, visualizzare le istruzioni e richiedere il permesso. Dopo averlo concesso, riprova l'avvio.")
             return
         }
         val consent=VpnService.prepare(this)
@@ -396,7 +523,7 @@ class MainActivity: Activity() {
         status.text="Arresto richiesto…"
         message.text="In attesa della chiusura del backend."
     }
-    override fun onResume() {super.onResume();handler.post(ticker)}
+    override fun onResume() {super.onResume();refreshTermuxNavigation();handler.post(ticker)}
     override fun onPause() {handler.removeCallbacks(ticker);super.onPause()}
     override fun onDestroy() {pool.shutdownNow();super.onDestroy()}
 }
