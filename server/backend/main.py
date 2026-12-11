@@ -50,6 +50,8 @@ class Runtime:
         self.soloist_log = []
         self.soloist_error = "In attesa di Soloist"
         self.soloist_started_at = None
+        self.zeroconf_port = None
+        self.zeroconf_probe_task = None
         self.log_tasks = []
         self.ws_task = None
         self.http = None
@@ -151,6 +153,70 @@ class Runtime:
         self.spotify_web = SpotifyWeb(self.http, PORT)
         self.ws_task = asyncio.create_task(self.ws_loop())
         self.queue_refresh_task = asyncio.create_task(self.queue_refresh_loop())
+        self.zeroconf_probe_task = asyncio.create_task(self.discover_zeroconf())
+
+    async def probe_zeroconf_port(self, port, semaphore):
+        async with semaphore:
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection('127.0.0.1', port), 0.16)
+                writer.close()
+                with contextlib.suppress(Exception):
+                    await writer.wait_closed()
+            except (OSError, asyncio.TimeoutError):
+                return None
+            try:
+                async with self.http.get(
+                    f'http://127.0.0.1:{port}/zc?action=getInfo',
+                    timeout=ClientTimeout(total=0.8)) as response:
+                    if response.status != 200:
+                        return None
+                    data = await response.json(content_type=None)
+                    if isinstance(data, dict) and data.get('brandDisplayName') == 'Soloist' and data.get('remoteName') == SOLOIST_NAME:
+                        return port
+            except (OSError, asyncio.TimeoutError, ValueError, Exception):
+                return None
+        return None
+
+    async def discover_zeroconf(self):
+        """Auto-detect Soloist's dynamic Spotify Connect HTTP port; never announce 9090."""
+        while True:
+            if self.soloist and self.soloist.returncode is not None:
+                self.zeroconf_port = None
+                await asyncio.sleep(10)
+                continue
+            if self.zeroconf_port is not None:
+                await asyncio.sleep(15)
+                try:
+                    async with self.http.get(
+                        f'http://127.0.0.1:{self.zeroconf_port}/zc?action=getInfo',
+                        timeout=ClientTimeout(total=1)) as response:
+                        data = await response.json(content_type=None)
+                        if response.status == 200 and data.get('brandDisplayName') == 'Soloist' and data.get('remoteName') == SOLOIST_NAME:
+                            continue
+                except Exception:
+                    pass
+                self.zeroconf_port = None
+                continue
+            sem = asyncio.Semaphore(240)
+            # Prioritize the recent dynamic-port range; scan all ports in background.
+            ports = list(range(32768, 65536)) + list(range(1024, 32768))
+            tasks = [asyncio.create_task(self.probe_zeroconf_port(port, sem)) for port in ports]
+            try:
+                for future in asyncio.as_completed(tasks):
+                    port = await future
+                    if port:
+                        self.zeroconf_port = port
+                        log.info('Discovered Soloist ZeroConf endpoint: /zc on port %d', port)
+                        break
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if self.zeroconf_port is None:
+                log.warning('Soloist ZeroConf endpoint not found; retrying discovery')
+                await asyncio.sleep(15)
 
     def register_wav(self, session_id):
         if self.wav_pause_task:
@@ -197,6 +263,10 @@ class Runtime:
             self.queue_refresh_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.queue_refresh_task
+        if self.zeroconf_probe_task:
+            self.zeroconf_probe_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.zeroconf_probe_task
         if self.ws_task:
             self.ws_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -367,6 +437,19 @@ async def health(request):
     return web.json_response({'version': '0.8.2', 'soloist_ws': rt.state['connected'],
                               'status': rt.state['status'], 'soloist_error': None if rt.state['connected'] else rt.soloist_diagnostic(),
                               'audio': 'wav_live_6h', 'wav_clients': len(rt.wav_sessions)})
+
+
+async def zeroconf_info(request):
+    if request.remote not in ('127.0.0.1', '::1'):
+        raise web.HTTPForbidden(text='Disponibile soltanto da localhost')
+    rt = request.app['runtime']
+    return web.json_response({
+        'ready': bool(rt.zeroconf_port and rt.state['connected']),
+        'port': rt.zeroconf_port if rt.state['connected'] else None,
+        'path': '/zc',
+        'service_type': '_spotify-connect._tcp.',
+        'name': SOLOIST_NAME,
+    }, headers={'Cache-Control': 'no-store'})
 
 
 async def diagnostics(request):
@@ -681,6 +764,7 @@ def make_app():
     app.router.add_get('/', index)
     app.router.add_get('/health', health)
     app.router.add_get('/api/diagnostics', diagnostics)
+    app.router.add_get('/api/zeroconf', zeroconf_info)
     app.router.add_get('/debug/audio', capture_probe)
     app.router.add_get('/debug/wav-header', debug_wav_header)
     app.router.add_get('/events', events)
