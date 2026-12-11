@@ -229,13 +229,15 @@ class MainActivity: Activity() {
         val infoSoloist=button("ⓘ")
         keyRow.addView(infoSoloist,LinearLayout.LayoutParams(dp(54),dp(43)))
         credentials.addView(keyRow)
+        gap(credentials,10)
         keyField=textField("Inserisci la Soloist API Key",true).apply{setText(vault.read("soloist"))}
-        credentials.addView(keyField);gap(credentials,15)
+        credentials.addView(keyField);gap(credentials,19)
         val clientRow=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         clientRow.addView(label("Spotify Client ID · opzionale",15f,Color.WHITE,true),LinearLayout.LayoutParams(0,-2,1f))
         val infoClient=button("ⓘ")
         clientRow.addView(infoClient,LinearLayout.LayoutParams(dp(54),dp(43)))
         credentials.addView(clientRow)
+        gap(credentials,10)
         clientField=textField("Abilita playlist, libreria e ricerca").apply{setText(vault.read("client"))}
         credentials.addView(clientField);gap(credentials,13)
         optionalWarning=label("Per playlist, preferiti, album e ricerca imposta anche Spotify Client ID.",12f,Color.rgb(236,190,103))
@@ -288,6 +290,7 @@ class MainActivity: Activity() {
         val openTermuxGuide=button("Apri guida Termux")
         permissionInfo.addView(openTermuxGuide)
         openTermuxGuide.setOnClickListener{showPage(2)}
+        gap(permissionInfo,10)
         val requestTermuxPermission=button("Richiedi permesso Termux (fallback)")
         permissionInfo.addView(requestTermuxPermission)
         requestTermuxPermission.setOnClickListener{requestTermuxPermission()}
