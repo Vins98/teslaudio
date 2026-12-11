@@ -47,6 +47,9 @@ class Runtime:
         self.env['PULSE_RUNTIME_PATH'] = str(Path(RUNTIME_DIR) / 'pulse')
         self.pulse = None
         self.soloist = None
+        self.soloist_log = []
+        self.soloist_error = "In attesa di Soloist"
+        self.soloist_started_at = None
         self.log_tasks = []
         self.ws_task = None
         self.http = None
@@ -68,6 +71,36 @@ class Runtime:
             *cmd, env=self.env,
             stdout=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL)
+
+    async def read_soloist_log(self, stream, channel):
+        """Keep subprocess pipes drained so Soloist cannot block on a full pipe."""
+        if stream is None:
+            return
+        while True:
+            data = await stream.readline()
+            if not data:
+                break
+            line = data.decode('utf-8', errors='replace').strip()
+            if not line:
+                continue
+            # The Soloist key is a CLI argument; never persist or expose it in logs.
+            if SOLOIST_KEY:
+                line = line.replace(SOLOIST_KEY, '[REDACTED]')
+            line = line[:600]
+            self.soloist_log.append(f'{channel}: {line}')
+            self.soloist_log = self.soloist_log[-80:]
+            if any(word in line.lower() for word in ('error', 'failed', 'warning', 'expired', 'already running', 'bind')):
+                log.warning('Soloist %s: %s', channel, line)
+            else:
+                log.info('Soloist %s: %s', channel, line)
+
+    def soloist_diagnostic(self):
+        if self.soloist is not None and self.soloist.returncode is not None:
+            code = self.soloist.returncode
+            if code == 10:
+                return 'Soloist terminato (codice 10): build scaduta. Aggiorna il binario ufficiale.'
+            return f'Soloist terminato (codice {code}). Controlla i log in /api/diagnostics da localhost.'
+        return self.soloist_error or 'WebSocket di Soloist non connesso: controlla /api/diagnostics da localhost.'
 
     async def command(self, *cmd, timeout=5):
         proc = await self.run_process(*cmd, capture=True)
@@ -108,7 +141,11 @@ class Runtime:
         log.info('PulseAudio ready; sink=soloist')
         self.soloist = await self.run_process(
             binary, '--device-name', SOLOIST_NAME, '--api-key', SOLOIST_KEY,
-            '--ws', f'127.0.0.1:{SOLOIST_WS_PORT}')
+            '--ws', f'127.0.0.1:{SOLOIST_WS_PORT}', capture=True)
+        self.soloist_started_at = time.monotonic()
+        self.soloist_error = 'In attesa della connessione WebSocket a Soloist'
+        self.log_tasks.append(asyncio.create_task(self.read_soloist_log(self.soloist.stdout, 'stdout')))
+        self.log_tasks.append(asyncio.create_task(self.read_soloist_log(self.soloist.stderr, 'stderr')))
         log.info('Started Soloist (pid=%s) with local WS', self.soloist.pid)
         self.http = ClientSession(timeout=ClientTimeout(total=None))
         self.spotify_web = SpotifyWeb(self.http, PORT)
@@ -172,6 +209,9 @@ class Runtime:
                 except asyncio.TimeoutError:
                     proc.kill()
                     await proc.wait()
+        if self.log_tasks:
+            await asyncio.gather(*self.log_tasks, return_exceptions=True)
+            self.log_tasks.clear()
         if self.http:
             await self.http.close()
         for q in list(self.subscribers):
@@ -228,6 +268,7 @@ class Runtime:
                 async with self.http.ws_connect(url, heartbeat=20, timeout=5) as ws:
                     self.ws = ws
                     self.state['connected'] = True
+                    self.soloist_error = None
                     self.publish({'type': 'state', 'state': self.state.copy()})
                     log.info('Connected to Soloist WebSocket')
                     await ws.send_json({'type': 'command', 'command': 'get_state'})
@@ -243,7 +284,11 @@ class Runtime:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning('Soloist WS unavailable: %s', exc)
+                if self.soloist and self.soloist.returncode is not None:
+                    self.soloist_error = self.soloist_diagnostic()
+                else:
+                    self.soloist_error = f'WebSocket di Soloist non raggiungibile su 127.0.0.1:{SOLOIST_WS_PORT} ({type(exc).__name__}).'
+                log.warning('Soloist WS unavailable: %s', self.soloist_error)
             finally:
                 self.queue = {'previous': [], 'upcoming': [], 'updated_at': None}
                 self.publish({'type': 'queue', 'queue': self.queue.copy()})
@@ -263,7 +308,7 @@ class Runtime:
 
     async def request_queue(self):
         if not self.ws or self.ws.closed:
-            raise web.HTTPServiceUnavailable(text='Soloist WebSocket unavailable')
+            raise web.HTTPServiceUnavailable(text=self.soloist_diagnostic())
         await self.ws.send_json({'type': 'command', 'command': 'get_queue', 'limit': 0})
 
     async def control(self, name, data):
@@ -320,7 +365,23 @@ async def index(_):
 async def health(request):
     rt = request.app['runtime']
     return web.json_response({'version': '0.8.2', 'soloist_ws': rt.state['connected'],
-                              'status': rt.state['status'], 'audio': 'wav_live_6h', 'wav_clients': len(rt.wav_sessions)})
+                              'status': rt.state['status'], 'soloist_error': None if rt.state['connected'] else rt.soloist_diagnostic(),
+                              'audio': 'wav_live_6h', 'wav_clients': len(rt.wav_sessions)})
+
+
+async def diagnostics(request):
+    """Detailed process logs are only accessible from this device."""
+    if request.remote not in ('127.0.0.1', '::1'):
+        raise web.HTTPForbidden(text='Diagnostica disponibile solo da localhost')
+    rt = request.app['runtime']
+    return web.json_response({
+        'soloist_connected': rt.state['connected'],
+        'soloist_pid': rt.soloist.pid if rt.soloist else None,
+        'soloist_returncode': rt.soloist.returncode if rt.soloist else None,
+        'soloist_error': rt.soloist_diagnostic() if not rt.state['connected'] else None,
+        'soloist_logs': rt.soloist_log[-60:],
+        'soloist_ws_port': SOLOIST_WS_PORT,
+    }, headers={'Cache-Control': 'no-store'})
 
 
 async def events(request):
@@ -619,6 +680,7 @@ def make_app():
     app = web.Application()
     app.router.add_get('/', index)
     app.router.add_get('/health', health)
+    app.router.add_get('/api/diagnostics', diagnostics)
     app.router.add_get('/debug/audio', capture_probe)
     app.router.add_get('/debug/wav-header', debug_wav_header)
     app.router.add_get('/events', events)
