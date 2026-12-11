@@ -92,6 +92,17 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/teslaudio-v${VERSION}.apk"
           test -s "dist/teslaudio-v${VERSION}.apk"
+          # Pin the NEW public release certificate. Never upload an unsigned APK,
+          # a debug-signed APK, or an APK signed using a different keystore.
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs "dist/teslaudio-v${VERSION}.apk" | tee "$RUNNER_TEMP/apk-signature.txt"
+          SIGNER="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt" | head -n1 | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')"
+          EXPECTED="ceb3a40ad0df81d7c181151e904362018f147f83760848456cbf0625b7a0a74c"
+          if [ -z "$SIGNER" ] || [ "$SIGNER" != "$EXPECTED" ]; then
+            echo "::error::Unexpected release signing certificate: $SIGNER"
+            exit 1
+          fi
+          ( cd dist && sha256sum ./*.apk > SHA256SUMS )
           rm -f "$RUNNER_TEMP/teslaudio-release.jks"
 
       - name: Upload signed release APK
@@ -99,7 +110,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: teslaudio-signed-${{ github.ref_name }}
-          path: dist/*.apk
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -107,7 +120,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: Teslaudio ${{ github.ref_name }}
-          files: dist/*.apk
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
         env:
