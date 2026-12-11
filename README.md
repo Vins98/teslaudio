@@ -51,6 +51,29 @@ In **Impostazioni Android → App → Teslaudio → Permessi aggiuntivi** conced
 - HTTP e l'IP `6.6.6.6` sono sperimentali: le API del player **non hanno autenticazione HTTP**. Usa soltanto reti private fidate, senza dispositivi ospiti non autorizzati. Non esporre pubblicamente la porta 8080. Questo NON è un servizio VPN di protezione della navigazione.
 - L'OAuth Web API richiede l'autorizzazione dal browser del **Samsung** su `http://127.0.0.1:8080`. La Tesla non può completare il callback loopback del telefono.
 
+## Diagnosticare "Soloist WebSocket unavailable"
+
+La porta WS di Soloist viene attivata con `--ws 127.0.0.1:9090`. Se il frontend indica `Coda: Soloist WebSocket unavailable`, il backend HTTP può essere in esecuzione mentre Soloist è terminato oppure la sua porta WS non è raggiungibile.
+
+Dopo aver aggiornato e riavviato il backend, apri **Termux sul Samsung** e usa:
+
+```bash
+curl -sS http://127.0.0.1:8080/health
+curl -sS http://127.0.0.1:8080/api/diagnostics
+proot-distro login debian -- /root/.local/bin/soloist ctl status
+```
+
+`/health` espone soltanto uno stato sintetico; `/api/diagnostics` mostra gli ultimi log Soloist ma **risponde esclusivamente a chiamate loopback** (`127.0.0.1` o `::1`). Il backend maschera la chiave Soloist quando compare nei log. Non inviare pubblicamente le credenziali.
+
+Il codice 10 di Soloist indica un **binario scaduto**. Per scaricare la build ufficiale aggiornata, dentro Debian:
+
+```bash
+proot-distro login debian
+TESLAUDIO_REFRESH_SOLOIST=1 bash /root/teslaudio/scripts/install.sh
+```
+
+Dopo l'aggiornamento riavvia Teslaudio dall'app. Non cancellare i dati Soloist o la distro Debian per tentare di risolvere un errore WebSocket.
+
 ## Limiti della beta
 - Nessun APK firmato/compilato incluso; **compilazione e prova su dispositivo ancora necessarie**.
 - Termux può rifiutare i comandi se l'utente non ha impostato `allow-external-apps` e concesso RUN_COMMAND.
