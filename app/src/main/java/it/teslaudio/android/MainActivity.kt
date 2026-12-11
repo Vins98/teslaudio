@@ -55,6 +55,8 @@ class MainActivity: Activity() {
         private var pendingStartup=false
     private var vpnConsentGranted=false
     private var previousResultAt=0L
+    private var serviceStartAt=0L
+    private var startupTimeoutShown=false
     private val ticker=object:Runnable {
         override fun run() { refresh();handler.postDelayed(this,1800) }
     }
@@ -268,6 +270,11 @@ class MainActivity: Activity() {
                         (if(detail.isBlank()) "Termux non ha restituito un messaggio diagnostico. Controlla il permesso RUN_COMMAND, la rete e i log di Termux." else "Dettagli restituiti da Termux:\\n$detail") +
                         "\\n\\nSe il problema persiste, verifica che Termux possa usare pkg, proot-distro e git.")
                 }
+            } else if(result.getString("kind","")=="stop") {
+                val exit=result.getInt("exit",-999)
+                if(exit!=0) showError("Arresto incompleto",
+                    "Lo script Termux di arresto ha restituito codice $exit.\\n\\n" +
+                    result.getString("detail","").orEmpty())
             }
         }
         pool.execute {
@@ -279,7 +286,15 @@ class MainActivity: Activity() {
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
-                if(healthy){lastError=null;status.text="Teslaudio è in esecuzione";status.setTextColor(accent);message.text="Apri http://6.6.6.6:8080 sul display Tesla."}
+                if(healthy){lastError=null;startupQueued=false;startupTimeoutShown=false;status.text="Teslaudio è in esecuzione";status.setTextColor(accent);message.text="Apri http://6.6.6.6:8080 sul display Tesla."}
+                else if(startupQueued && !startupTimeoutShown && serviceStartAt>0L && System.currentTimeMillis()-serviceStartAt>45000L) {
+                    startupTimeoutShown=true
+                    startupQueued=false
+                    showError("Il backend non risponde",
+                        "Il comando di avvio è stato inviato a Termux, ma http://127.0.0.1:8080/health non risponde dopo 45 secondi.\\n\\n" +
+                        "Verifica che Termux sia aperto, che Debian e Soloist siano installati, e controlla i log in Termux. " +
+                        "Se è il primo avvio, un download potrebbe essere ancora in corso; verifica lo stato prima di premere nuovamente Avvia.")
+                }
                 else if(!startupQueued && !pendingStartup && lastError==null) {status.setTextColor(Color.WHITE);status.text="Teslaudio non attivo"}
                 start.isEnabled=!startupQueued && !pendingStartup && !healthy
                 stop.isEnabled=healthy || startupQueued
@@ -349,7 +364,8 @@ class MainActivity: Activity() {
             startupQueued=true
             status.text="Avvio dei servizi…"
             message.text="Attendo che il backend Python risponda su /health."
-            handler.postDelayed({startupQueued=false},15000)
+            serviceStartAt=System.currentTimeMillis()
+            startupTimeoutShown=false
         }catch(e:Exception){
             startupQueued=false
             showError("Impossibile avviare i servizi", "Il comando di avvio Termux o il servizio VPN non sono stati avviati.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
@@ -361,6 +377,7 @@ class MainActivity: Activity() {
         catch(e:Exception){showError("Arresto Termux non riuscito", "Non riesco a inviare il comando di arresto.\\n\\n${e.javaClass.simpleName}: ${e.message}")}
         startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
         startupQueued=false;pendingStartup=false
+        serviceStartAt=0L
         status.text="Arresto richiesto…"
         message.text="In attesa della chiusura del backend."
     }
