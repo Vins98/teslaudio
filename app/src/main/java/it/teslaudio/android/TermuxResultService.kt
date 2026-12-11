@@ -14,7 +14,7 @@ class TermuxResultService:Service() {
         val stdout=bundle?.getString("stdout").orEmpty()
         val errMsg=bundle?.getString("errmsg").orEmpty()
         val err=listOf("Termux: $errMsg", "stderr: $stderr", "stdout: $stdout")
-            .filter { it.substringAfter(": ").isNotBlank() }.joinToString("\\n").takeLast(6000)
+            .filter { it.substringAfter(": ").isNotBlank() }.joinToString("\n").takeLast(6000)
         val kind=intent?.getStringExtra("kind")?:"unknown"
         getSharedPreferences("execution",MODE_PRIVATE).edit()
             .putString("kind",kind).putInt("exit",exit).putInt("internal_error",internalError)
