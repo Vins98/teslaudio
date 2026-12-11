@@ -1,0 +1,55 @@
+# Teslaudio — Android Controller v1.0 beta
+
+**Rootless controller + repository deployable per Teslaudio v0.9**.
+
+## Contenuto
+- `app/`: progetto Kotlin Android Studio con UI dark, credenziali cifrate Android Keystore, verifica Termux/Wi-Fi/hotspot, installazione con RUN_COMMAND, monitor HTTP `/health`, avvio e arresto.
+- `app/.../TeslaVpnService.kt`: **riuso del codice del PoC VPN verificato su Samsung/Tesla**, senza server di prova porta 18080.
+- `server/`: codice Teslaudio v0.9, con l'unica modifica funzionale di nascondere le schede Spotify Web API quando `SPOTIFY_CLIENT_ID` è vuoto.
+- `scripts/install.sh`: dipendenze in Debian proot, virtualenv e download **ufficiale** Soloist per architettura Linux, non ridistribuito nel repository.
+- `scripts/run.sh`, `scripts/stop.sh`: avvio e arresto controllato.
+
+## Prima di compilare
+1. Il repository remoto previsto è `https://github.com/Vins98/teslaudio.git`. Non caricare credenziali.
+2. Apri questa cartella in Android Studio (AGP 8.7.3, Kotlin 2.0.21, compileSdk 35, JDK 17). Non è incluso il JAR del Gradle Wrapper: usa la distribuzione Gradle dell'IDE o genera il wrapper con Gradle 8.9.
+3. Compila e installa l'app. È un progetto sorgente, **non un APK già compilato**. Non è stato possibile testarlo su un Samsung reale in questo ambiente.
+
+## Configurazione Termux (una volta)
+Installa Termux da F-Droid, GitHub o Play Store, poi aprilo e digita:
+
+```sh
+mkdir -p ~/.termux
+printf '\nallow-external-apps=true\n' >> ~/.termux/termux.properties
+```
+
+In **Impostazioni Android → App → Teslaudio → Permessi aggiuntivi** concedi **Esegui comandi nell'ambiente Termux** (`com.termux.permission.RUN_COMMAND`). Termux deve supportare `RUN_COMMAND_STDIN` e i risultati tramite PendingIntent (versione >= 0.109). Non è necessario Termux:API, ma Android e alcuni OEM possono richiedere esclusioni dal risparmio energetico.
+
+## Uso dell'app
+1. Inserisci `SOLOIST_API_KEY` (**obbligatoria**) e `SPOTIFY_CLIENT_ID` (**facoltativo**), e premi **Salva credenziali**.
+2. Inserisci l'URL HTTPS del repository GitHub pubblico e salvalo.
+3. Attiva l'hotspot Samsung oppure connetti telefono e Tesla alla stessa rete Wi-Fi. Se Android non riesce a segnalare la presenza di un hotspot, la verifica di rete può richiedere ulteriore adattamento al dispositivo.
+4. Premi **Avvia Teslaudio**. Il primo avvio: installa `git`/`proot-distro` in Termux, installa Debian se assente, clona il repo in `/root/teslaudio`, installa dipendenze e Soloist ufficiale, salva le credenziali private e avvia il server insieme alla VPN rootless.
+5. Dopo l'installazione: `git pull --ff-only`, aggiorna dipendenze soltanto se cambia la revisione e avvia il server.
+6. Apri sulla Tesla `http://6.6.6.6:8080` (come da PoC originale, **indirizzo sperimentale che non possediamo**).
+7. **Arresta Teslaudio** invia `SIGTERM` al processo Python e chiude la VPN.
+
+## Credenziali e sicurezza
+- Le chiavi sono salvate nell'app con AES-GCM e una chiave nel **Android Keystore**.
+- Il passaggio Termux usa `RUN_COMMAND_STDIN`; le chiavi viaggiano nella richiesta locale Termux, poi vengono salvate in `/root/.config/teslaudio/credentials.env` con permessi `0600`. Non sono caricate su GitHub.
+- Spotify Soloist viene scaricato **direttamente da Spotify**, rispettando il divieto di ridistribuirne gli archivi nel repo. I build scadono periodicamente e vanno aggiornati. Per forzare l'aggiornamento: `TESLAUDIO_REFRESH_SOLOIST=1 bash /root/teslaudio/scripts/install.sh` dentro Debian.
+- HTTP e l'IP `6.6.6.6` sono sperimentali: le API del player **non hanno autenticazione HTTP**. Usa soltanto reti private fidate, senza dispositivi ospiti non autorizzati. Non esporre pubblicamente la porta 8080. Questo NON è un servizio VPN di protezione della navigazione.
+- L'OAuth Web API richiede l'autorizzazione dal browser del **Samsung** su `http://127.0.0.1:8080`. La Tesla non può completare il callback loopback del telefono.
+
+## Limiti della beta
+- Nessun APK firmato/compilato incluso; **compilazione e prova su dispositivo ancora necessarie**.
+- Termux può rifiutare i comandi se l'utente non ha impostato `allow-external-apps` e concesso RUN_COMMAND.
+- La rilevazione di hotspot via API pubbliche potrebbe variare su One UI; se la rete hotspot non viene riconosciuta, occorre adattare la diagnostica senza utilizzare API privilegiate.
+- La doppia interfaccia TUN eredita la tecnica **sperimentale** del PoC già funzionante e non è garantita da Android.
+- Le chiamate di avvio in background sono limitate da Android; l'app è progettata per essere avviata esplicitamente dall'utente, con UI aperta durante la configurazione.
+- Il codice Termux `run.sh` resta in foreground nel servizio Termux per conservare la sessione proot; Android potrebbe terminare tali processi con gestione batteria aggressiva.
+- La latenza e le attuali scelte WAV/Media Session sono le stesse di Teslaudio v0.9, senza regressioni deliberate.
+
+## Documentazione
+- RUN_COMMAND: https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent
+- Spotify Soloist: https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates
+- VPN Android: https://developer.android.com/reference/android/net/VpnService
