@@ -36,6 +36,7 @@ class TeslaVpnService : VpnService() {
     }
 
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var spotifyDiscovery:SpotifyDiscovery?=null
     private var first: ParcelFileDescriptor? = null
     private var firstDup: ParcelFileDescriptor? = null
     private var second: ParcelFileDescriptor? = null
@@ -71,6 +72,7 @@ class TeslaVpnService : VpnService() {
         if (running.get()) return START_NOT_STICKY
         running.set(true)
         acquireMulticast()
+        spotifyDiscovery=SpotifyDiscovery(this).also{it.start()}
         saveState("Avvio in corso…")
         thread(name = "poc-startup", isDaemon = true) {
             try {
@@ -184,6 +186,8 @@ class TeslaVpnService : VpnService() {
 
     private fun stopEverything(message: String) {
         running.set(false)
+        spotifyDiscovery?.stop()
+        spotifyDiscovery=null
         releaseMulticast()
         try { serverSocket?.close() } catch (_: Exception) { }
         serverSocket = null
