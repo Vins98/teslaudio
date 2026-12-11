@@ -37,7 +37,7 @@ In **Impostazioni Android → App → Teslaudio → Permessi aggiuntivi** conced
 
 ## Uso dell'app
 1. Inserisci `SOLOIST_API_KEY` (**obbligatoria**) e `SPOTIFY_CLIENT_ID` (**facoltativo**), e premi **Salva credenziali**.
-2. Inserisci l'URL HTTPS del repository GitHub pubblico e salvalo.
+2. Il repository `https://github.com/Vins98/teslaudio.git` è già configurato nel codice: non devi inserire URL GitHub.
 3. Attiva l'hotspot Samsung oppure connetti telefono e Tesla alla stessa rete Wi-Fi. Se Android non riesce a segnalare la presenza di un hotspot, la verifica di rete può richiedere ulteriore adattamento al dispositivo.
 4. Premi **Avvia Teslaudio**. Il primo avvio: installa `git`/`proot-distro` in Termux, installa Debian se assente, clona il repo in `/root/teslaudio`, installa dipendenze e Soloist ufficiale, salva le credenziali private e avvia il server insieme alla VPN rootless.
 5. Dopo l'installazione: `git pull --ff-only`, aggiorna dipendenze soltanto se cambia la revisione e avvia il server.
