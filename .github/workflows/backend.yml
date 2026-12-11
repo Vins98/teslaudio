@@ -1,0 +1,36 @@
+name: Backend checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'scripts/**'
+      - '.github/workflows/backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile Python backend
+        run: python -m compileall -q server/backend
+      - name: Check shell scripts
+        run: bash -n scripts/install.sh scripts/run.sh scripts/stop.sh
+      - name: Verify Soloist failure diagnostic strings
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          code=Path('server/backend/main.py').read_text()
+          for value in ("soloist_diagnostic", "/api/diagnostics", "read_soloist_log"):
+              assert value in code, value
+          print("Diagnostics present")
+          PY
