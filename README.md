@@ -9,6 +9,17 @@
 - `scripts/install.sh`: dipendenze in Debian proot, virtualenv e download **ufficiale** Soloist per architettura Linux, non ridistribuito nel repository.
 - `scripts/run.sh`, `scripts/stop.sh`: avvio e arresto controllato.
 
+## APK automatici e GitHub Releases
+
+Non serve Android Studio per compilare dopo ogni modifica:
+- **Ogni push su `main`**: GitHub Actions compila `app-debug.apk` e lo rende scaricabile dalla scheda [Actions](https://github.com/Vins98/teslaudio/actions).
+- **Ogni tag `v*`**: GitHub Actions compila un APK **release firmato** e lo pubblica nelle [Releases](https://github.com/Vins98/teslaudio/releases), dopo aver configurato una tantum quattro GitHub Secrets per il keystore.
+- **Avvio manuale**: Actions → Android · build & release → Run workflow.
+
+Per generare e conservare in sicurezza la chiave di firma e pubblicare un tag, segui **[docs/RELEASING.md](docs/RELEASING.md)**.
+
+> La pipeline verifica la compilazione, ma i primi test completi su Samsung/Termux/Tesla restano necessari.
+
 ## Prima di compilare
 1. Crea **tu** un repository GitHub pubblico, es. `https://github.com/TUO-ACCOUNT/teslaudio.git`. Non è stato creato un repository remoto in automatico. Carica **il contenuto della cartella principale** di questo ZIP (`server/`, `scripts/`, `app/`, ...). **Non caricare credenziali**.
 2. Apri questa cartella in Android Studio (AGP 8.7.3, Kotlin 2.0.21, compileSdk 35, JDK 17). Non è incluso il JAR del Gradle Wrapper: usa la distribuzione Gradle dell'IDE o genera il wrapper con Gradle 8.9.
