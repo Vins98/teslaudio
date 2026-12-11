@@ -72,6 +72,11 @@ class MainActivity: Activity() {
         printf '%s\n' 'allow-external-apps=true' >> ~/.termux/termux.properties
     """.trimIndent()
     private var lastError: String? = null
+    private enum class BackendPhase { STOPPED, STARTING, RUNNING, STOPPING }
+    private var phase=BackendPhase.STOPPED
+    private var stopAcknowledged=false
+    private var stopStartedAt=0L
+    private var stopCommandDetail=""
     private var running=false
     private var startupQueued=false
     private var pendingStartup=false
@@ -263,6 +268,7 @@ class MainActivity: Activity() {
         }
         start.setOnClickListener{startTeslaudio()}
         stop.setOnClickListener{stopTeslaudio()}
+        updateControlButtons()
         homePage.addView(control)
         val permissionInfo=card()
         permissionInfo.addView(label("PERMESSI E AMBIENTE",12f,accent,true))
@@ -538,7 +544,27 @@ class MainActivity: Activity() {
             }
         }
     }
+    private fun updateControlButtons() {
+        start.isEnabled=phase==BackendPhase.STOPPED
+        stop.isEnabled=phase==BackendPhase.RUNNING
+        start.alpha=if(start.isEnabled)1f else 0.42f
+        stop.alpha=if(stop.isEnabled)1f else 0.42f
+        start.text=when(phase){
+            BackendPhase.STARTING -> "Avvio in corso…"
+            BackendPhase.RUNNING -> "Teslaudio attivo"
+            BackendPhase.STOPPING -> "Arresto in corso…"
+            BackendPhase.STOPPED -> "Avvia Teslaudio"
+        }
+        stop.text=if(phase==BackendPhase.STOPPING)"Arresto in corso…" else "Arresta Teslaudio"
+    }
+
+    private fun setPhase(value:BackendPhase) {
+        phase=value
+        updateControlButtons()
+    }
+
     private fun startTeslaudio() {
+        if(phase!=BackendPhase.STOPPED)return
         lastError=null
         if(!TermuxBridge.installed(this)) {
             showError("Termux non installato", "Non trovo il pacchetto com.termux sul telefono. Installa Termux da F-Droid, GitHub o Play Store, aprilo almeno una volta e torna in Teslaudio. Trovi i link nella sezione dedicata in basso.")
@@ -558,6 +584,7 @@ class MainActivity: Activity() {
             showError("Permesso RUN_COMMAND necessario", "Android non ha ancora autorizzato Teslaudio a eseguire comandi in Termux. Nella pagina Termux puoi copiare il comando, visualizzare le istruzioni e richiedere il permesso. Dopo averlo concesso, riprova l'avvio.")
             return
         }
+        setPhase(BackendPhase.STARTING)
         val consent=VpnService.prepare(this)
         if(consent!=null) {
             status.text="In attesa dell'autorizzazione VPN"
@@ -572,10 +599,14 @@ class MainActivity: Activity() {
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==100) {
             if(resultCode==RESULT_OK)beginInstall()
-            else showError("VPN non autorizzata", "Android ha rifiutato o annullato la richiesta VPN. Teslaudio richiede VpnService per raggiungere 6.6.6.6 dal browser Tesla. Premi Avvia e autorizza la VPN di Teslaudio.")
+            else {
+                setPhase(BackendPhase.STOPPED)
+                showError("VPN non autorizzata", "Android ha rifiutato o annullato la richiesta VPN. Teslaudio richiede VpnService per raggiungere 6.6.6.6 dal browser Tesla. Premi Avvia e autorizza la VPN di Teslaudio.")
+            }
         }
     }
     private fun beginInstall() {
+        setPhase(BackendPhase.STARTING)
         lastError=null
         status.text="Preparazione Teslaudio…"
         message.text="Termux sta verificando o installando Debian, Soloist e le dipendenze."
@@ -597,6 +628,7 @@ class MainActivity: Activity() {
             pendingStartup=false
             installStartAt=0L
             finishProgress(false)
+            setPhase(BackendPhase.STOPPED)
             showError("Impossibile inviare il comando a Termux", "Verifica che Termux sia stato aperto almeno una volta, che RUN_COMMAND sia autorizzato e che allow-external-apps=true sia configurato.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
@@ -606,26 +638,45 @@ class MainActivity: Activity() {
             val vpn=Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_START}
             startForegroundService(vpn)
             startupQueued=true
+            setPhase(BackendPhase.STARTING)
             status.text="Avvio dei servizi…"
             message.text="Attendo che il backend Python risponda su /health."
             serviceStartAt=System.currentTimeMillis()
             startupTimeoutShown=false
         }catch(e:Exception){
             startupQueued=false
+            setPhase(BackendPhase.STOPPED)
             showError("Impossibile avviare i servizi", "Il comando di avvio Termux o il servizio VPN non sono stati avviati.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
     private fun stopTeslaudio() {
+        if(phase!=BackendPhase.RUNNING)return
         lastError=null
-        try {TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop")}
-        catch(e:Exception){showError("Arresto Termux non riuscito", "Non riesco a inviare il comando di arresto.\\n\\n${e.javaClass.simpleName}: ${e.message}")}
-        startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
+        stopAcknowledged=false
+        stopStartedAt=System.currentTimeMillis()
+        stopCommandDetail=""
+        setPhase(BackendPhase.STOPPING)
+        status.text="Arresto Teslaudio…"
+        message.text="Termino la sessione Debian di Teslaudio e verifico la chiusura del backend."
+        try {
+            TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop")
+        }catch(e:Exception) {
+            stopStartedAt=0L
+            setPhase(if(running)BackendPhase.RUNNING else BackendPhase.STOPPED)
+            showError("Arresto Termux non riuscito",
+                "Non riesco a inviare il comando di arresto.\\n\\n${e.javaClass.simpleName}: ${e.message}")
+            return
+        }
+        // Stop the VPN independently. Only the matching proot session is killed.
+        try {
+            startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
+        }catch(e:Exception){
+            stopCommandDetail="Chiusura VPN: ${e.javaClass.simpleName}: ${e.message}"
+        }
         startupQueued=false;pendingStartup=false
         progressServer?.close();progressServer=null
         progressSpinner.visibility=View.GONE
         serviceStartAt=0L
-        status.text="Arresto richiesto…"
-        message.text="In attesa della chiusura del backend."
     }
     override fun onResume() {super.onResume();refreshTermuxNavigation();handler.post(ticker)}
     override fun onPause() {handler.removeCallbacks(ticker);super.onPause()}
