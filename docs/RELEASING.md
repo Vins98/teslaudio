@@ -16,13 +16,20 @@ Puoi anche avviare un'esecuzione manuale con **Run workflow** senza aprire Andro
 
 ## Firma release: configurazione una tantum
 
-Genera un keystore **sul tuo computer**, non su GitHub:
+La prima chiave release Teslaudio è stata generata con JDK `keytool`, RSA 3072 bit e validità fino al **28 aprile 2054**.
+
+- Alias: `teslaudio`.
+- Subject pubblico: `CN=Teslaudio Android Release, O=Teslaudio, C=IT`.
+- Fingerprint certificato SHA-256: `CE:B3:A4:0A:D0:DF:81:D7:C1:81:15:1E:90:43:62:01:8F:14:7F:83:76:08:48:45:6C:BF:06:25:B7:A0:A7:4C`.
+- Conserva `teslaudio-release.jks` e le credenziali distribuite separatamente al proprietario; non inserirle mai nel repository pubblico.
+
+Per verificare il certificato in locale:
 
 ```bash
-keytool -genkeypair -v -keystore teslaudio-release.jks -alias teslaudio -keyalg RSA -keysize 3072 -validity 10000
+keytool -list -v -keystore teslaudio-release.jks -alias teslaudio
 ```
 
-Imposta password forti e conserva **keystore, alias e password in un backup sicuro**. La perdita del keystore impedisce di aggiornare le installazioni firmate con quella chiave.
+**Non rigenerare il keystore per gli aggiornamenti successivi**: Android richiede lo stesso certificato di firma per aggiornare un APK già installato. La perdita della chiave rende impossibili gli aggiornamenti diretti delle installazioni GitHub. <https://developer.android.com/studio/publish/app-signing>
 
 Crea questi quattro secret in **GitHub → Settings → Secrets and variables → Actions → New repository secret**:
 
@@ -37,6 +44,8 @@ Il file `.jks` e le password **non devono mai essere committati nel repository**
 
 ## Pubblicare una nuova Release
 
+**Prima del tag**, assicurati che i quattro repository secret siano stati inseriti su GitHub. Non è possibile predisporli tramite la normale commit API (ed è intenzionalmente vietato committare credenziali).
+
 Dopo aver configurato i secret:
 
 ```bash
@@ -46,7 +55,7 @@ git tag -a v1.0.0-beta.1 -m "Teslaudio Android 1.0 beta 1"
 git push origin v1.0.0-beta.1
 ```
 
-Il workflow compila `app-release.apk`, lo firma usando il keystore salvato nei secret, lo rinomina `teslaudio-v1.0.0-beta.1.apk` e lo allega automaticamente alla **GitHub Release**.
+Il workflow compila `app-release.apk`, lo firma usando il keystore salvato nei secret, ne verifica il certificato contro il fingerprint SHA-256 pubblico riportato qui sopra, lo rinomina `teslaudio-v1.0.0-beta.1.apk` e allega **APK firmato e file `SHA256SUMS`** alla GitHub Release.
 
 Visita https://github.com/Vins98/teslaudio/releases
 
