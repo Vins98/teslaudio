@@ -476,6 +476,7 @@ class MainActivity: Activity() {
                     pendingStartup=false
                     installStartAt=0L
                     finishProgress(false)
+                    setPhase(BackendPhase.STOPPED)
                     val code=result.getInt("exit",-999)
                     val internal=result.getInt("internal_error",-1)
                     val detail=result.getString("detail","").orEmpty()
@@ -484,11 +485,19 @@ class MainActivity: Activity() {
                         (if(detail.isBlank()) "Termux non ha restituito un messaggio diagnostico. Controlla il permesso RUN_COMMAND, la rete e i log di Termux." else "Dettagli restituiti da Termux:\\n$detail") +
                         "\\n\\nSe il problema persiste, verifica che Termux possa usare pkg, proot-distro e git.")
                 }
-            } else if(result.getString("kind","")=="stop") {
+            } else if(result.getString("kind","")=="stop" && phase==BackendPhase.STOPPING) {
                 val exit=result.getInt("exit",-999)
-                if(exit!=0) showError("Arresto incompleto",
-                    "Lo script Termux di arresto ha restituito codice $exit.\\n\\n" +
-                    result.getString("detail","").orEmpty())
+                stopAcknowledged=true
+                stopCommandDetail=result.getString("detail","").orEmpty()
+                if(exit!=0) {
+                    stopStartedAt=0L
+                    setPhase(if(running)BackendPhase.RUNNING else BackendPhase.STOPPED)
+                    showError("Arresto Termux non riuscito",
+                        "Il comando di arresto è fallito (exit $exit).\\n\\n$stopCommandDetail")
+                } else {
+                    status.text="Verifica arresto…"
+                    message.text="Comando Termux completato. Verifico che il backend non risponda più."
+                }
             }
         }
         if(pendingStartup && installStartAt>0L) {
@@ -518,8 +527,37 @@ class MainActivity: Activity() {
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
-                if(healthy){
-                    lastError=null;startupQueued=false;startupTimeoutShown=false
+                if(phase==BackendPhase.STOPPING) {
+                    // Ignore a stale positive /health while termination is in progress.
+                    if(stopAcknowledged && !healthy) {
+                        stopStartedAt=0L
+                        stopAcknowledged=false
+                        lastError=null
+                        setPhase(BackendPhase.STOPPED)
+                        status.text="Teslaudio arrestato"
+                        status.setTextColor(Color.WHITE)
+                        message.text="Backend e sessione Debian di Teslaudio terminati."
+                    } else if(stopStartedAt>0L &&
+                        System.currentTimeMillis()-stopStartedAt>30000L) {
+                        stopStartedAt=0L
+                        val details=stopCommandDetail
+                        setPhase(if(healthy)BackendPhase.RUNNING else BackendPhase.STOPPED)
+                        showError("Arresto non confermato",
+                            "Non ho ricevuto una conferma completa dell'arresto entro 30 secondi. " +
+                            "Backend HTTP: ${if(healthy)"ancora attivo" else "non raggiungibile"}. " +
+                            "Controlla Termux e la notifica del task prima di ritentare.\\n\\n$details")
+                    } else {
+                        status.text="Arresto Teslaudio…"
+                        status.setTextColor(Color.rgb(236,190,103))
+                        message.text=if(stopAcknowledged)
+                            "Sessione Termux arrestata, verifico il backend HTTP…"
+                            else "Termino la sessione proot di Teslaudio…"
+                    }
+                } else if(healthy) {
+                    lastError=null
+                    startupQueued=false
+                    startupTimeoutShown=false
+                    setPhase(BackendPhase.RUNNING)
                     if(soloistConnected){
                         status.text="Teslaudio è in esecuzione"
                         status.setTextColor(accent)
@@ -529,18 +567,27 @@ class MainActivity: Activity() {
                         status.setTextColor(Color.rgb(236,190,103))
                         message.text=soloistIssue ?: "Il backend risponde, ma il WebSocket Soloist non è collegato. Verifica Soloist da Termux."
                     }
-                }
-                else if(startupQueued && !startupTimeoutShown && serviceStartAt>0L && System.currentTimeMillis()-serviceStartAt>45000L) {
+                } else if(phase==BackendPhase.STARTING &&
+                    startupQueued && !startupTimeoutShown && serviceStartAt>0L &&
+                    System.currentTimeMillis()-serviceStartAt>45000L) {
                     startupTimeoutShown=true
                     startupQueued=false
+                    setPhase(BackendPhase.STOPPED)
                     showError("Il backend non risponde",
                         "Il comando di avvio è stato inviato a Termux, ma http://127.0.0.1:8080/health non risponde dopo 45 secondi.\\n\\n" +
-                        "Verifica che Termux sia aperto, che Debian e Soloist siano installati, e controlla i log in Termux. " +
-                        "Se è il primo avvio, un download potrebbe essere ancora in corso; verifica lo stato prima di premere nuovamente Avvia.")
+                        "Verifica che Termux sia aperto, che Debian e Soloist siano installati, e controlla i log in Termux.")
+                } else if(phase==BackendPhase.RUNNING && !healthy) {
+                    setPhase(BackendPhase.STOPPED)
+                    if(lastError==null){
+                        status.text="Teslaudio non attivo"
+                        status.setTextColor(Color.WHITE)
+                        message.text="Il backend non risponde più."
+                    }
+                } else if(phase==BackendPhase.STOPPED && lastError==null) {
+                    status.text="Teslaudio non attivo"
+                    status.setTextColor(Color.WHITE)
                 }
-                else if(!startupQueued && !pendingStartup && lastError==null) {status.setTextColor(Color.WHITE);status.text="Teslaudio non attivo"}
-                start.isEnabled=!startupQueued && !pendingStartup && !healthy
-                stop.isEnabled=healthy || startupQueued
+                updateControlButtons()
             }
         }
     }
