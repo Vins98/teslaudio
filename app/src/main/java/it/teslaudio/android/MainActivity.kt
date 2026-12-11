@@ -27,6 +27,10 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 class MainActivity: Activity() {
+    private companion object {
+        const val REPO_URL = "https://github.com/Vins98/teslaudio.git"
+        const val TESLA_URL = "http://6.6.6.6:8080"
+    }
     private val accent=Color.rgb(30,215,96)
     private val bg=Color.rgb(10,12,16)
     private val panel=Color.rgb(24,28,34)
@@ -45,7 +49,7 @@ class MainActivity: Activity() {
     private lateinit var optionalWarning:TextView
     private lateinit var keyField:EditText
     private lateinit var clientField:EditText
-    private lateinit var repoField:EditText
+    private var lastError: String? = null
     private var running=false
     private var startupQueued=false
         private var pendingStartup=false
@@ -154,15 +158,13 @@ class MainActivity: Activity() {
             "1. Apri Spotify Developer Dashboard.\n2. Crea un'app e copia il Client ID (non il Client Secret).\n3. Aggiungi questo Redirect URI: http://127.0.0.1:8080/auth/spotify/callback\n4. Collega l'account dal browser del Samsung, non dalla Tesla.",
             "https://developer.spotify.com/dashboard")}
         outer.addView(credentials)
-        val configuration=card()
-        configuration.addView(label("REPOSITORY · AGGIORNAMENTI",12f,accent,true));gap(configuration,11)
-        configuration.addView(label("Inserisci l'indirizzo del repository GitHub pubblico con il codice Teslaudio.",13f,muted))
-        gap(configuration,12)
-        repoField=textField("https://github.com/utente/teslaudio.git").apply{setText(prefs.getString("repo",""))}
-        configuration.addView(repoField)
-        gap(configuration,11)
-        configuration.addView(label("Al primo avvio viene clonato; in seguito gli aggiornamenti vengono verificati automaticamente.",12f,muted))
-        outer.addView(configuration)
+        val repositoryInfo=card()
+        repositoryInfo.addView(label("CODICE TESLAUDIO",12f,accent,true))
+        gap(repositoryInfo,9)
+        repositoryInfo.addView(label("Repository ufficiale · Vins98/teslaudio",14f,Color.WHITE,true))
+        gap(repositoryInfo,5)
+        repositoryInfo.addView(label("Il codice viene scaricato e aggiornato automaticamente da GitHub. Non occorre configurare alcun indirizzo.",12f,muted))
+        outer.addView(repositoryInfo)
         val control=card()
         control.addView(label("CONTROLLO",12f,accent,true));gap(control,12)
         start=button("Avvia Teslaudio",true)
@@ -196,17 +198,32 @@ class MainActivity: Activity() {
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),200)
     }
+    private fun showError(title:String,detail:String) {
+        lastError="$title\\n$detail"
+        status.text=title
+        status.setTextColor(Color.rgb(255,136,136))
+        message.text=detail
+        android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(detail)
+            .setPositiveButton("Ho capito",null)
+            .setNeutralButton("Copia dettagli"){_,_->
+                val clipboard=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Teslaudio error",lastError))
+                toast("Dettagli copiati")
+            }
+            .show()
+    }
     private fun showInfo(title:String,body:String,url:String) {
         android.app.AlertDialog.Builder(this).setTitle(title).setMessage(body)
             .setPositiveButton("Apri guida"){_,_->openUrl(url)}.setNegativeButton("Chiudi",null).show()
     }
     private fun openUrl(url:String) {startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))}
     private fun toast(text:String)=Toast.makeText(this,text,Toast.LENGTH_LONG).show()
-    private fun saveCredentials() {
+    private fun saveCredentials(showConfirmation:Boolean = true) {
         vault.save("soloist",keyField.text.toString().trim())
         vault.save("client",clientField.text.toString().trim())
-        prefs.edit().putString("repo",repoField.text.toString().trim()).apply()
-        toast("Configurazione salvata")
+        if(showConfirmation) toast("Credenziali salvate")
     }
     private fun hasWifi():Boolean {
         val cm=getSystemService(ConnectivityManager::class.java)
@@ -243,8 +260,13 @@ class MainActivity: Activity() {
                     if(pendingStartup){pendingStartup=false;startServices()}
                 } else {
                     pendingStartup=false
-                    status.text="Installazione non riuscita"
-                    message.text="Termux: ${result.getString("detail","")?.takeLast(250)}"
+                    val code=result.getInt("exit",-999)
+                    val internal=result.getInt("internal_error",-1)
+                    val detail=result.getString("detail","").orEmpty()
+                    showError("Installazione Debian/Teslaudio non riuscita",
+                        "Codice uscita: $code\\nErrore Termux: $internal\\n\\n" +
+                        (if(detail.isBlank()) "Termux non ha restituito un messaggio diagnostico. Controlla il permesso RUN_COMMAND, la rete e i log di Termux." else "Dettagli restituiti da Termux:\\n$detail") +
+                        "\\n\\nSe il problema persiste, verifica che Termux possa usare pkg, proot-distro e git.")
                 }
             }
         }
@@ -257,44 +279,66 @@ class MainActivity: Activity() {
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
-                if(healthy){status.text="Teslaudio è in esecuzione";status.setTextColor(accent);message.text="Apri http://6.6.6.6:8080 sul display Tesla."}
-                else if(!startupQueued && !pendingStartup) {status.setTextColor(Color.WHITE);status.text="Teslaudio non attivo"}
+                if(healthy){lastError=null;status.text="Teslaudio è in esecuzione";status.setTextColor(accent);message.text="Apri http://6.6.6.6:8080 sul display Tesla."}
+                else if(!startupQueued && !pendingStartup && lastError==null) {status.setTextColor(Color.WHITE);status.text="Teslaudio non attivo"}
                 start.isEnabled=!startupQueued && !pendingStartup && !healthy
                 stop.isEnabled=healthy || startupQueued
             }
         }
     }
     private fun startTeslaudio() {
-        saveCredentials()
-        if(!TermuxBridge.installed(this)){status.text="Installa prima Termux";return}
-        if(vault.read("soloist").isBlank()){status.text="Soloist API Key obbligatoria";return}
-        if(!hasNetwork()){status.text="Attiva Wi-Fi o hotspot";message.text="Samsung e Tesla devono essere sulla stessa rete.";return}
-        val repo=prefs.getString("repo","")?:""
-        if(!repo.matches(Regex("https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:\\.git)?"))) {
-            status.text="Configura il repository GitHub";return
+        lastError=null
+        try {
+            saveCredentials(false)
+        } catch(e: Exception) {
+            showError("Salvataggio credenziali non riuscito", "Android Keystore non ha potuto salvare le chiavi. Verifica lo sblocco del telefono e riprova.\\n\\nDettaglio: ${e.javaClass.simpleName}: ${e.message}")
+            return
+        }
+        if(!TermuxBridge.installed(this)) {
+            showError("Termux non installato", "Non trovo il pacchetto com.termux sul telefono. Installa Termux da F-Droid, GitHub o Play Store, aprilo almeno una volta e torna in Teslaudio. Trovi i link nella sezione dedicata in basso.")
+            return
+        }
+        if(vault.read("soloist").isBlank()) {
+            showError("Soloist API Key mancante", "La chiave SOLOIST_API_KEY è obbligatoria. Apri la sezione Credenziali Spotify, tocca il pulsante informazioni accanto alla chiave, incollala e premi Avvia Teslaudio.")
+            return
+        }
+        if(!hasNetwork()) {
+            showError("Connessione locale non rilevata", "Il Samsung e la Tesla devono essere collegati alla stessa rete. Attiva l'hotspot del Samsung e collega la Tesla, oppure collega entrambi a una rete Wi-Fi esterna.\\n\\nSe l'hotspot è già attivo, One UI potrebbe non esporre la sua interfaccia alle API standard: apri le impostazioni hotspot, verifica che sia realmente attivo e riprova.")
+            return
         }
         if(checkSelfPermission("com.termux.permission.RUN_COMMAND")!=PackageManager.PERMISSION_GRANTED) {
             try{requestPermissions(arrayOf("com.termux.permission.RUN_COMMAND"),201)}catch(_:Exception){}
-            status.text="Autorizza il permesso Termux e riprova";return
+            showError("Permesso RUN_COMMAND necessario", "Android non ha ancora autorizzato Teslaudio a eseguire comandi in Termux. Accetta la richiesta di autorizzazione, oppure apri Impostazioni Android → App → Teslaudio → Permessi aggiuntivi → Esegui comandi in Termux.\\n\\nIn Termux devi anche impostare allow-external-apps=true in ~/.termux/termux.properties e riavviare la sessione.")
+            return
         }
         val consent=VpnService.prepare(this)
-        if(consent!=null) { startActivityForResult(consent,100);return }
+        if(consent!=null) {
+            status.text="In attesa dell'autorizzazione VPN"
+            message.text="Accetta la richiesta Android per creare l'indirizzo virtuale 6.6.6.6."
+            startActivityForResult(consent,100)
+            return
+        }
         beginInstall()
     }
     @Deprecated("VPN system consent")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode==100 && resultCode==RESULT_OK)beginInstall()
+        if(requestCode==100) {
+            if(resultCode==RESULT_OK)beginInstall()
+            else showError("VPN non autorizzata", "Android ha rifiutato o annullato la richiesta VPN. Teslaudio richiede VpnService per raggiungere 6.6.6.6 dal browser Tesla. Premi Avvia e autorizza la VPN di Teslaudio.")
+        }
     }
     private fun beginInstall() {
+        lastError=null
         status.text="Preparazione Teslaudio…"
         message.text="Termux sta verificando o installando Debian, Soloist e le dipendenze."
         pendingStartup=true
         try {
-            TermuxBridge.execute(this,TermuxBridge.bootstrap(prefs.getString("repo","")!!,
+            TermuxBridge.execute(this,TermuxBridge.bootstrap(REPO_URL,
                 vault.read("soloist"),vault.read("client")),"install")
         }catch(e:Exception) {
-            pendingStartup=false;status.text="Errore avvio Termux";message.text=e.message?:"Controlla i permessi Termux"
+            pendingStartup=false
+            showError("Impossibile inviare il comando a Termux", "Verifica che Termux sia stato aperto almeno una volta, che RUN_COMMAND sia autorizzato e che allow-external-apps=true sia configurato.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
     private fun startServices() {
@@ -306,11 +350,15 @@ class MainActivity: Activity() {
             status.text="Avvio dei servizi…"
             message.text="Attendo che il backend Python risponda su /health."
             handler.postDelayed({startupQueued=false},15000)
-        }catch(e:Exception){startupQueued=false;status.text="Avvio non riuscito";message.text=e.message?:"Errore"}
+        }catch(e:Exception){
+            startupQueued=false
+            showError("Impossibile avviare i servizi", "Il comando di avvio Termux o il servizio VPN non sono stati avviati.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
+        }
     }
     private fun stopTeslaudio() {
+        lastError=null
         try {TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop")}
-        catch(e:Exception){message.text="Errore Termux: ${e.message}"}
+        catch(e:Exception){showError("Arresto Termux non riuscito", "Non riesco a inviare il comando di arresto.\\n\\n${e.javaClass.simpleName}: ${e.message}")}
         startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
         startupQueued=false;pendingStartup=false
         status.text="Arresto richiesto…"
