@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -34,6 +35,7 @@ class TeslaVpnService : VpnService() {
         private const val CHANNEL_ID = "teslaudio_vpn"
     }
 
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var first: ParcelFileDescriptor? = null
     private var firstDup: ParcelFileDescriptor? = null
     private var second: ParcelFileDescriptor? = null
@@ -68,6 +70,7 @@ class TeslaVpnService : VpnService() {
 
         if (running.get()) return START_NOT_STICKY
         running.set(true)
+        acquireMulticast()
         saveState("Avvio in corso…")
         thread(name = "poc-startup", isDaemon = true) {
             try {
@@ -137,6 +140,42 @@ class TeslaVpnService : VpnService() {
         saveState("HTTP raggiunto da ${client.inetAddress.hostAddress}")
     }
 
+    private fun acquireMulticast() {
+        try {
+            val wifi=getSystemService(WIFI_SERVICE) as WifiManager
+            val lock=wifi.createMulticastLock("Teslaudio-SpotifyConnect-mDNS").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            multicastLock=lock
+            getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                .putBoolean("multicast_lock",lock.isHeld)
+                .putString("multicast_error","")
+                .apply()
+            Log.i("TeslaudioVPN","Wi-Fi multicast reception lock acquired: ${lock.isHeld}")
+        } catch(e:Exception) {
+            multicastLock=null
+            val error="${e.javaClass.simpleName}: ${e.message}"
+            getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                .putBoolean("multicast_lock",false)
+                .putString("multicast_error",error)
+                .apply()
+            Log.w("TeslaudioVPN","Multicast lock unavailable: $error")
+        }
+    }
+
+    private fun releaseMulticast() {
+        try {
+            if(multicastLock?.isHeld==true)multicastLock?.release()
+        }catch(e:Exception){
+            Log.w("TeslaudioVPN","Multicast lock release failed",e)
+        }
+        multicastLock=null
+        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+            .putBoolean("multicast_lock",false)
+            .apply()
+    }
+
     private fun saveState(message: String) {
         getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("state", message).putLong("updated", System.currentTimeMillis()).apply()
         Log.i("TeslaudioVPN", message)
@@ -145,6 +184,7 @@ class TeslaVpnService : VpnService() {
 
     private fun stopEverything(message: String) {
         running.set(false)
+        releaseMulticast()
         try { serverSocket?.close() } catch (_: Exception) { }
         serverSocket = null
         try { second?.close() } catch (_: Exception) { }
