@@ -1,3 +1,13 @@
+## Spotify Connect su hotspot Samsung — bridge diretto (beta)
+
+Nel firmware Samsung, una registrazione `NsdManager` corretta non garantisce annunci mDNS su `swlan0`: questa interfaccia è downstream tethering e potrebbe non essere un normale Android `Network`. Il controller ora preferisce un bridge specifico per hotspot quando `swlan0` (o altra interfaccia AP riconosciuta) possiede un IPv4.
+
+Il bridge apre un **relay TCP sulla sola interfaccia hotspot**, verso l'endpoint HTTP ZeroConf Soloist effettivo `127.0.0.1:<porta-dinamica>/zc`, e pubblica su quella interfaccia i record DNS-SD `_spotify-connect._tcp.local` (PTR, SRV, TXT, A). Gli annunci vengono inviati periodicamente, anche quando il sistema non consente di ricevere query UDP 5353. Non pubblica la porta WebSocket 9090 e non accede al payload delle credenziali HTTP: inoltra i dati TCP senza registrarli.
+
+**Test da un laptop collegato all'hotspot:** avvia Teslaudio, in Home leggi il campo `Hotspot: Hotspot IP:PORTA`, poi dal laptop verifica `curl -i 'http://IP:PORTA/zc?action=getInfo'`. In presenza di una risposta `brandDisplayName=Soloist`, il relay è raggiungibile. Testa quindi discovery DNS-SD `_spotify-connect._tcp` con un browser mDNS o `avahi-browse -rt _spotify-connect._tcp` (Linux). Se il relay è raggiungibile ma mDNS non compare, è probabile un filtro multicast del firmware/hotspot; l'app deve segnalarlo e non confondere la riuscita della registrazione con la disponibilità reale su Spotify.
+
+**Privacy:** il pairing Spotify Connect può trasferire dati di autenticazione attraverso HTTP ZeroConf sulla rete hotspot protetta. Non rendere l'hotspot pubblico e non condividere JSON completo di `getInfo` (include `authInfo` e `publicKey`). La porta relay viene chiusa con l'arresto di Teslaudio. Si tratta di una beta da validare sul dispositivo reale.
+
 ## Spotify Connect su hotspot Samsung (sperimentale)
 
 La documentazione ufficiale di Soloist richiede un primo login tramite discovery Spotify Connect. L'opzione `--pair` richiede comunque la selezione del dispositivo nell'app Spotify: non è disponibile un login OAuth o WebSocket diretto per inizializzare la sessione.
