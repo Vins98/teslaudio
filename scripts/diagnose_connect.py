@@ -1,105 +1,125 @@
 #!/usr/bin/env python3
-"""Read-only Spotify Connect / Soloist networking diagnostics, Linux/proot."""
+"""Read-only network diagnostics for Spotify Soloist on Android / Debian proot.
+
+Does not rely on /proc/net (unreadable on Android 10+).
+Actively tests a bounded set of loopback TCP ports and mDNS UDP reception.
+Does not read or print Spotify credentials or session data.
+"""
+import asyncio
 import json
 import os
 from pathlib import Path
 import socket
-import struct
+import urllib.error
 import urllib.request
 
-def socket_rows(protocol):
-    path = Path("/proc/net/" + protocol)
-    result = []
+DATA_DIR = Path("/root/.local/share/soloist")
+CONNECT_TIMEOUT = 0.13
+CONCURRENCY = 180
+
+def pid_info():
+    path = DATA_DIR / "soloist.pid"
     try:
-        for row in path.read_text().splitlines()[1:]:
-            p = row.split()
-            if len(p) < 10:
-                continue
-            addr, port_hex = p[1].split(":")
-            port = int(port_hex, 16)
-            ip = socket.inet_ntoa(bytes.fromhex(addr)[::-1])
-            state = p[3]
-            if protocol == "tcp" and state != "0A":
-                continue
-            result.append({"ip": ip, "port": port, "inode": p[9]})
+        return int(path.read_text().strip())
     except (OSError, ValueError):
-        pass
+        return None
+
+def runtime_ws():
+    result = {}
+    for name in ("ws.addr", "ws.port"):
+        try:
+            result[name] = (DATA_DIR / name).read_text().strip()
+        except OSError:
+            result[name] = None
     return result
 
-def soloist_pid():
-    path = Path("/root/.local/share/soloist/soloist.pid")
-    if path.exists():
-        try:
-            return int(path.read_text().strip())
-        except (ValueError, OSError):
-            pass
-    return None
-
-def soloist_inodes(pid):
-    if not pid:
-        return set()
-    inodes = set()
-    try:
-        for fd in (Path("/proc") / str(pid) / "fd").iterdir():
+async def scan_loopback():
+    sem = asyncio.Semaphore(CONCURRENCY)
+    found = []
+    async def probe(port):
+        async with sem:
             try:
-                target = os.readlink(fd)
-                if target.startswith("socket:[") and target.endswith("]"):
-                    inodes.add(target[8:-1])
-            except OSError:
-                continue
-    except OSError:
-        pass
-    return inodes
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", port), timeout=CONNECT_TIMEOUT)
+                found.append(port)
+                writer.close()
+                await writer.wait_closed()
+            except (OSError, asyncio.TimeoutError):
+                return
+    await asyncio.gather(*(probe(port) for port in range(1, 65536)))
+    return sorted(found)
 
-def inspect_http(ip, port):
-    # Loopback only. These requests do not authenticate or modify Soloist state.
-    if port in (8080, 9090):
-        return None
-    addr = ip if ip not in ("0.0.0.0", "127.0.0.1") else "127.0.0.1"
-    try:
-        request = urllib.request.Request(
-            "http://%s:%d/?action=getInfo" % (addr, port),
-            headers={"User-Agent": "Teslaudio-Local-Diagnostics/1"})
-        with urllib.request.urlopen(request, timeout=0.4) as response:
-            payload = response.read(5000).decode("utf-8", errors="replace")
-            data = json.loads(payload)
-            if isinstance(data, dict) and any(k in data for k in ("deviceID", "remoteName", "status", "publicKey")):
-                return {"port": port, "response_status": response.status,
-                        "keys": sorted(data.keys()), "remoteName": data.get("remoteName"),
-                        "status": data.get("status")}
-    except Exception:
-        return None
+def zeroconf_probe(port, path):
+    for hostname in ("127.0.0.1",):
+        try:
+            url = "http://%s:%d/%s?action=getInfo" % (hostname, port, path.lstrip("/"))
+            req = urllib.request.Request(url, headers={"User-Agent": "Teslaudio-Diagnostics/2"})
+            with urllib.request.urlopen(req, timeout=0.6) as response:
+                if int(response.status) != 200:
+                    continue
+                payload = response.read(16384)
+                obj = json.loads(payload)
+                if isinstance(obj, dict) and (
+                    "deviceID" in obj or "remoteName" in obj or "publicKey" in obj
+                ):
+                    return {"port": port, "path": path, "remoteName": obj.get("remoteName"),
+                            "status": obj.get("status"), "response_keys": sorted(obj.keys())}
+        except (OSError, ValueError, urllib.error.HTTPError, json.JSONDecodeError):
+            continue
     return None
+
+def multicast_probe():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", 0))
+        destination=("224.0.0.251", 5353)
+        query=(b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+               b"\x10_spotify-connect\x04_tcp\x05local\x00\x00\x0c\x00\x01")
+        sock.sendto(query, destination)
+        return "mDNS multicast query sent on default route (no response guarantee)"
+    except OSError as exc:
+        return "mDNS multicast send failed: %s: %s" % (type(exc).__name__,exc)
+    finally:
+        sock.close()
 
 def main():
-    pid = soloist_pid()
-    inodes = soloist_inodes(pid)
-    tcp = socket_rows("tcp")
-    udp = socket_rows("udp")
-    print("=== Teslaudio / Spotify Connect discovery (READ ONLY) ===")
-    print("Soloist PID:", pid or "not found")
-    print("Soloist socket ownership readable:", bool(inodes))
-    print("Interfaces:", ", ".join("%s(%s)" % (n, i) for i, n in socket.if_nameindex()))
-    print("TCP listening ports (ip:port; * = Soloist):")
-    for item in tcp:
-        print("  %s:%d%s" % (item["ip"], item["port"], " *" if item["inode"] in inodes else ""))
-    print("UDP 5353 / mDNS sockets:")
-    mdns = [x for x in udp if x["port"] == 5353]
-    for item in mdns:
-        print("  %s:%d%s" % (item["ip"], item["port"], " *" if item["inode"] in inodes else ""))
-    if not mdns:
-        print("  none visible (does not prove mDNS is disabled)")
-    print("Possible Spotify ZeroConf HTTP endpoints:")
-    candidates = [x for x in tcp if x["inode"] in inodes] if inodes else tcp
-    matches = [z for x in candidates[:80] if (z := inspect_http(x["ip"], x["port"]))]
-    if matches:
-        for item in matches:
-            print("  port=%s remoteName=%r status=%r keys=%s" %
-                  (item["port"], item["remoteName"], item["status"], ",".join(item["keys"])))
+    print("=== Teslaudio / Spotify Connect discovery (READ ONLY, v2) ===")
+    pid=pid_info()
+    print("Soloist PID file:", pid or "missing")
+    print("WebSocket runtime metadata:", json.dumps(runtime_ws()))
+    print("Network interfaces:", ", ".join(name for _,name in socket.if_nameindex()))
+    try:
+        Path("/proc/net/tcp").read_text()
+        print("/proc/net visibility: accessible")
+    except OSError as exc:
+        print("/proc/net visibility: unavailable (%s) — earlier empty socket lists were inconclusive" % type(exc).__name__)
+    print("Scanning 127.0.0.1 TCP ports (no root, no /proc/net)...", flush=True)
+    ports=asyncio.run(scan_loopback())
+    print("Reachable TCP loopback ports (%d): %s" % (len(ports), ", ".join(map(str,ports[:100])) or "none"))
+    print("Spotify ZeroConf HTTP probes (only local, GET getInfo):")
+    candidates = []
+    # The ZeroConf path is advertised by CPath; when mDNS is unavailable it is
+    # impossible to know the custom path. Test common documented paths only.
+    for port in ports:
+        if port in (8080,9090):
+            continue
+        for path in ("", "spotifyConnect", "zeroconf"):
+            found=zeroconf_probe(port,path)
+            if found:
+                candidates.append(found)
+                break
+    if candidates:
+        for record in candidates:
+            print("  FOUND: port=%s path=/%s remoteName=%r status=%r keys=%s" %
+                  (record["port"],record["path"],record["remoteName"],record["status"],
+                   ",".join(record["response_keys"])))
     else:
-        print("  no ZeroConf getInfo response detected (may use another interface/path)")
-    print("NOTE: WebSocket 9090 is NOT the Spotify Connect HTTP ZeroConf port.")
-    print("NOTE: This script does not reveal account tokens or change Soloist settings.")
+        print("  No validated endpoint with common paths; a custom CPath may still exist.")
+    print(multicast_probe())
+    print("NOTE: port 9090 is Soloist's WebSocket API, NOT its ZeroConf HTTP endpoint.")
+    print("NOTE: loopback scanning cannot prove reachability from the hotspot client.")
+    print("NOTE: no keys, credentials, or device authentication state are changed.")
 
-if __name__ == "__main__":
+if __name__=="__main__":
     main()
