@@ -10,7 +10,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.TetheringManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -49,8 +48,7 @@ class MainActivity: Activity() {
     private lateinit var repoField:EditText
     private var running=false
     private var startupQueued=false
-    private var tetherWifi=false
-    private var pendingStartup=false
+        private var pendingStartup=false
     private var vpnConsentGranted=false
     private var previousResultAt=0L
     private val ticker=object:Runnable {
@@ -182,8 +180,8 @@ class MainActivity: Activity() {
                 android.content.ClipData.newPlainText("Teslaudio", "http://6.6.6.6:8080"))
             toast("Indirizzo copiato")
         }
-        start.setOnClickListener{onStart()}
-        stop.setOnClickListener{onStop()}
+        start.setOnClickListener{startTeslaudio()}
+        stop.setOnClickListener{stopTeslaudio()}
         outer.addView(control)
         val setup=card()
         setup.addView(label("PRIMA CONFIGURAZIONE DI TERMUX",12f,accent,true));gap(setup,11)
@@ -194,20 +192,9 @@ class MainActivity: Activity() {
         outer.addView(setup)
         gap(outer,15)
         outer.addView(label("Rootless • Nessun dominio • Solo rete locale",12f,muted))
-        setContentView(ScrollView(this).apply{fillViewport=true;addView(outer)})
+        setContentView(ScrollView(this).apply{isFillViewport=true;addView(outer)})
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),200)
-        if(Build.VERSION.SDK_INT>=30) {
-            try {
-                val tether=getSystemService(TetheringManager::class.java)
-                tether.registerTetheringEventCallback(mainExecutor, object:TetheringManager.TetheringEventCallback() {
-                    override fun onTetheredInterfacesChanged(interfaces:Set<TetheringManager.TetheringInterface>) {
-                        tetherWifi=interfaces.any { it.type == TetheringManager.TETHERING_WIFI }
-                        updateNetwork()
-                    }
-                })
-            }catch(_:Exception){}
-        }
     }
     private fun showInfo(title:String,body:String,url:String) {
         android.app.AlertDialog.Builder(this).setTitle(title).setMessage(body)
@@ -231,7 +218,7 @@ class MainActivity: Activity() {
                 .matches(iface.name) && iface.inetAddresses.toList().any { it is java.net.Inet4Address }
         }
     } catch(_:Exception){false}
-    private fun hasNetwork()=hasWifi() || tetherWifi || hotspotInterfaceVisible()
+    private fun hasNetwork()=hasWifi() || hotspotInterfaceVisible()
     private fun updateNetwork() {
         networkLabel.text=if(hasNetwork())"● Wi-Fi / hotspot · Rete disponibile" else "○ Wi-Fi / hotspot · Non rilevato"
         networkLabel.setTextColor(if(hasNetwork())accent else muted)
@@ -277,7 +264,7 @@ class MainActivity: Activity() {
             }
         }
     }
-    private fun onStart() {
+    private fun startTeslaudio() {
         saveCredentials()
         if(!TermuxBridge.installed(this)){status.text="Installa prima Termux";return}
         if(vault.read("soloist").isBlank()){status.text="Soloist API Key obbligatoria";return}
@@ -321,7 +308,7 @@ class MainActivity: Activity() {
             handler.postDelayed({startupQueued=false},15000)
         }catch(e:Exception){startupQueued=false;status.text="Avvio non riuscito";message.text=e.message?:"Errore"}
     }
-    private fun onStop() {
+    private fun stopTeslaudio() {
         try {TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop")}
         catch(e:Exception){message.text="Errore Termux: ${e.message}"}
         startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
