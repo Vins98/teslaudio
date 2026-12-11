@@ -1,3 +1,11 @@
+## Spotify Connect su hotspot Samsung (sperimentale)
+
+La documentazione ufficiale di Soloist richiede un primo login tramite discovery Spotify Connect. L'opzione `--pair` richiede comunque la selezione del dispositivo nell'app Spotify: non è disponibile un login OAuth o WebSocket diretto per inizializzare la sessione.
+
+Per migliorare la discovery in Android, la VPN Teslaudio acquisisce un `WifiManager.MulticastLock` quando parte e lo rilascia all'arresto. Il permesso `CHANGE_WIFI_MULTICAST_STATE` è dichiarato nel Manifest. Nella Home compare lo stato del lock. **Il lock facilita la ricezione del multicast Wi-Fi ma non garantisce il funzionamento del routing/annuncio mDNS tra Samsung, hotspot e client.** Non viene registrato alcun falso servizio Spotify Connect.
+
+Test consigliato: collega lo stesso Samsung a una rete Wi-Fi normale, avvia Teslaudio, cerca il dispositivo `Teslaudio` nell'app Spotify, quindi ripeti con hotspot e VPN attivi. Per un controllo ulteriore usa una seconda macchina collegata all'hotspot e verifica l'annuncio DNS-SD `_spotify-connect._tcp` con un browser mDNS. Se non compaiono servizi, raccogli informazioni sulle interfacce di rete prima di ipotizzare un proxy mDNS.
+
 # Teslaudio — Android Controller v1.0 beta
 
 **Rootless controller + repository deployable per Teslaudio v0.9**.
