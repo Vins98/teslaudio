@@ -11,15 +11,18 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
     private val active=AtomicBoolean(false)
     private var ingress:ServerSocket?=null
     private var receiver:MulticastSocket?=null
-    private var sender:MulticastSocket?=null
+    private var mdnsIssue:String?=null
+    private var sent=0L
+    private var received=0L
     private var address:Inet4Address?=null
     private val host="teslaudio-bridge.local."
     private val service="_spotify-connect._tcp.local."
     private val instance="Teslaudio._spotify-connect._tcp.local."
     val port:Int get()=ingress?.localPort ?: -1
     val ip:String get()=address?.hostAddress ?: "unknown"
-    var status:String="Non avviato"
-        private set
+    val status:String get()= "Hotspot $ip:$port · mDNS UDP 5353: " +
+        (if(receiver!=null) "socket attivo; TX=$sent, RX=$received" else "non disponibile") +
+        (mdnsIssue?.let { " · $it" } ?: "")
 
     companion object {
         fun findHotspot():Pair<NetworkInterface,Inet4Address>? {
@@ -36,7 +39,7 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
     fun start():Boolean {
         if(active.get())return true
         return try {
-            val (network,addr)=findHotspot() ?: run { status="Interfaccia hotspot non trovata";return false }
+            val (network,addr)=findHotspot() ?: return false
             address=addr
             ingress=ServerSocket().apply {
                 reuseAddress=true
@@ -50,10 +53,9 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
                 }
             }
             openMdns(network)
-            status="Hotspot ${addr.hostAddress}:$port — mDNS ${if(sender!=null)"attivo" else "non disponibile"}"
             true
         }catch(e:Exception){
-            status="Bridge hotspot non disponibile: ${e.javaClass.simpleName}: ${e.message}"
+            mdnsIssue="Bridge: ${e.javaClass.simpleName}: ${e.message}"
             close()
             false
         }
@@ -80,13 +82,14 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
     private fun openMdns(network:NetworkInterface){
         val group=InetAddress.getByName("224.0.0.251")
         try{
-            sender=MulticastSocket(0).apply {networkInterface=network;timeToLive=255}
-        }catch(e:Exception){Log.w("TeslaudioHotspot","Sender unavailable",e)}
-        try{
+            // RFC 6762: multicast DNS RESPONSES MUST originate from UDP 5353.
+            // Use one shared socket for sending and receiving, not an ephemeral
+            // sender that compliant DNS-SD browsers discard.
             receiver=MulticastSocket(null).apply {
                 reuseAddress=true
                 bind(InetSocketAddress(5353))
                 networkInterface=network
+                timeToLive=255
                 joinGroup(InetSocketAddress(group,5353),network)
                 soTimeout=1800
             }
@@ -96,13 +99,15 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
                     val packet=DatagramPacket(bytes,bytes.size)
                     try {
                         receiver?.receive(packet) ?: break
+                        received++
                         val txt=String(packet.data,packet.offset,packet.length,Charsets.ISO_8859_1).lowercase()
                         if(txt.contains("_spotify-connect") || txt.contains("teslaudio-bridge")) announce()
                     }catch(_:SocketTimeoutException){}catch(_:Exception){break}
                 }
             }
         }catch(e:Exception){
-            Log.w("TeslaudioHotspot","Receiver unavailable, unsolicited announcements only",e)
+            mdnsIssue="Impossibile aprire UDP 5353: ${e.javaClass.simpleName}: ${e.message}"
+            Log.w("TeslaudioHotspot",mdnsIssue,e)
             try{receiver?.close()}catch(_:Exception){}
             receiver=null
         }
@@ -152,14 +157,19 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
     private fun announce(){
         try {
             val data=packetBytes()
-            if(data.isNotEmpty())sender?.send(DatagramPacket(data,data.size,InetAddress.getByName("224.0.0.251"),5353))
-        }catch(e:Exception){Log.d("TeslaudioHotspot","mDNS send failed: ${e.javaClass.simpleName}")}
+            if(data.isNotEmpty()) {
+                receiver?.send(DatagramPacket(data,data.size,InetAddress.getByName("224.0.0.251"),5353))
+                sent++
+            }
+        }catch(e:Exception){
+            mdnsIssue="Invio mDNS: ${e.javaClass.simpleName}: ${e.message}"
+            Log.w("TeslaudioHotspot",mdnsIssue,e)
+        }
     }
     override fun close(){
         active.set(false)
         try{ingress?.close()}catch(_:Exception){}
         try{receiver?.close()}catch(_:Exception){}
-        try{sender?.close()}catch(_:Exception){}
-        ingress=null;receiver=null;sender=null;address=null
+        ingress=null;receiver=null;address=null
     }
 }
