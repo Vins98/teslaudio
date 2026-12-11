@@ -1,3 +1,9 @@
+## Hotspot Spotify discovery — UDP 5353 (diagnostica)
+
+Il relay HTTP `/zc?action=getInfo` è stato verificato dal laptop attraverso l'hotspot, ma `avahi-browse -rt _spotify-connect._tcp` non mostra alcun annuncio. Nel bridge precedente il mittente mDNS usava una porta UDP effimera: una risposta mDNS deve invece provenire da **UDP 5353** (RFC 6762). Il bridge ora utilizza un socket multicast condiviso, associato a UDP 5353, per ricevere le query e inviare risposte e annunci, e mantiene contatori `TX` / `RX` visibili nella Home.
+
+Test: con hotspot e Teslaudio attivi, annota `mDNS UDP 5353: socket attivo; TX=X, RX=Y`. Dal laptop Linux esegui `avahi-browse -rt _spotify-connect._tcp`, oppure osserva `sudo tcpdump -ni <interfaccia-wifi-laptop> udp port 5353`. `TX>0` dimostra soltanto che Android ha accettato l'invio, **non** che i pacchetti siano arrivati al laptop. Se `TX>0` ma tcpdump non vede risposte dal Samsung, sospettare filtraggio del firmware/hotspot; se tcpdump vede le risposte ma Avahi non elenca il servizio, controllare validità e visibilità dei record DNS-SD. La presenza di ZeroConf HTTP e la raggiungibilità del relay sono verifiche distinte dalla discovery mDNS.
+
 ## Avvio/arresto controllato (Android)
 
 La Home usa quattro stati espliciti: `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`. Il pulsante Avvia è abilitato solo a backend fermo e Arresta solo quando il backend è attivo. Entrambi sono disabilitati durante transizioni e non è possibile lanciare richieste duplicate.
