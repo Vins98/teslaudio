@@ -71,6 +71,8 @@ Trovi i dettagli pratici in [Automazioni e scorciatoie](docs/AUTOMATIONS.md).
 
 **L'app può rimanere attiva in background?** Sì, ma le impostazioni di risparmio energetico di Android possono limitarla. Teslaudio propone l'esclusione dall'ottimizzazione batteria, che rimane facoltativa.
 
+**Termux mostra HTTP 429 / Too Many Requests?** Il mirror dei pacchetti è temporaneamente sovraccarico o ha limitato le richieste. Se Teslaudio era già configurato, aggiorna l'APK alla versione corretta che riutilizza le dipendenze presenti. In caso di installazione iniziale, apri Termux, esegui `termux-change-repo`, scegli un altro mirror e riprova. **Non cancellare Debian e non disabilitare le verifiche di sicurezza APT.**
+
 **Non vedo Teslaudio in Spotify?** Assicurati che l'hotspot sia attivo, che il backend sia avviato e che il dispositivo da cui usi Spotify sia collegato alla stessa rete Wi-Fi. Se il problema persiste, consulta le informazioni di stato nella Home.
 
 **Posso aggiornare Teslaudio senza perdere la configurazione?** Le versioni release firmate con lo stesso certificato possono aggiornarsi normalmente. Il passaggio da debug a release può richiedere la disinstallazione, con conseguente perdita delle impostazioni locali.
