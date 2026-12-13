@@ -521,7 +521,11 @@ class MainActivity: Activity() {
                     val code=result.getInt("exit",-999)
                     val internal=result.getInt("internal_error",-1)
                     val detail=result.getString("detail","").orEmpty()
-                    showError("Installazione Debian/Teslaudio non riuscita",
+                    val mirrorFailure=code==100 && (detail.contains("429 Too Many Requests",ignoreCase=true) || detail.contains("Failed to fetch",ignoreCase=true))
+                    if(mirrorFailure) {
+                        showError("Mirror Termux temporaneamente non disponibile",
+                            "Il server dei pacchetti Termux sta limitando le richieste (HTTP 429). Non è un errore delle credenziali Spotify e non devi reinstallare Debian.\\n\\nApri Termux, esegui termux-change-repo e scegli un mirror differente. Poi riprova Avvia Teslaudio. Con le dipendenze già presenti, questa versione evita le chiamate non necessarie al mirror.")
+                    }else showError("Installazione Debian/Teslaudio non riuscita",
                         "Codice uscita: $code\\nErrore Termux: $internal\\n\\n" +
                         (if(detail.isBlank()) "Termux non ha restituito un messaggio diagnostico. Controlla il permesso RUN_COMMAND, la rete e i log di Termux." else "Dettagli restituiti da Termux:\\n$detail") +
                         "\\n\\nSe il problema persiste, verifica che Termux possa usare pkg, proot-distro e git.")
