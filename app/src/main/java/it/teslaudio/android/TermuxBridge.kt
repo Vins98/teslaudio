@@ -53,7 +53,21 @@ object TermuxBridge {
             }
             trap 'teslaudio_progress "Errore durante preparazione Termux (riga ${'$'}LINENO, exit $?)"' ERR
             teslaudio_progress "Verifica delle dipendenze Termux: git, proot-distro..."
-            pkg install -y git proot-distro
+            # Don't hit the package mirror on every launch. An installed app must
+            # keep working when a mirror is offline or returns HTTP 429.
+            if command -v git >/dev/null 2>&1 && command -v proot-distro >/dev/null 2>&1; then
+                teslaudio_progress "Dipendenze Termux già presenti: nessun accesso al mirror necessario."
+            else
+                teslaudio_progress "Mancano dipendenze Termux: installazione iniziale..."
+                if ! pkg install -y git proot-distro; then
+                    teslaudio_progress "Il repository Termux non risponde. Apri Termux, esegui termux-change-repo, scegli un altro mirror e riprova."
+                    exit 100
+                fi
+                command -v git >/dev/null 2>&1 && command -v proot-distro >/dev/null 2>&1 || {
+                    teslaudio_progress "Installazione Termux incompleta: git oppure proot-distro non trovato."
+                    exit 101
+                }
+            fi
             teslaudio_progress "Controllo delle distribuzioni proot già installate..."
             if proot-distro list --quiet | grep -Fxq 'debian'; then
                 teslaudio_progress "Debian già installata: la riutilizzo senza modificarne l'installazione."
@@ -76,10 +90,14 @@ object TermuxBridge {
                 ) 2>/dev/null || true
             }
             trap 'teslaudio_progress "Errore durante setup Debian (riga ${'$'}LINENO, exit $?)"' ERR
-            teslaudio_progress "Debian avviata. Aggiornamento degli indici apt..."
-            apt-get update -qq
             teslaudio_progress "Verifica pacchetti Debian: git e certificati..."
-            apt-get install -y --no-install-recommends git ca-certificates
+            if command -v git >/dev/null 2>&1 && dpkg-query -W -f='\u0024{Status}' ca-certificates 2>/dev/null | grep -Fxq 'install ok installed'; then
+                teslaudio_progress "Pacchetti Debian di base già installati: salto apt-get."
+            else
+                teslaudio_progress "Configurazione iniziale dei pacchetti Debian..."
+                apt-get update -qq
+                apt-get install -y --no-install-recommends git ca-certificates
+            fi
             if [[ ! -d /root/teslaudio/.git ]]; then
                 teslaudio_progress "Clonazione del repository Teslaudio..."
                 if [[ -e /root/teslaudio ]]; then
