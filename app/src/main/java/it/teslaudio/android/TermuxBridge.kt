@@ -53,20 +53,14 @@ object TermuxBridge {
             }
             trap 'teslaudio_progress "Errore durante preparazione Termux (riga ${'$'}LINENO, exit $?)"' ERR
             teslaudio_progress "Verifica delle dipendenze Termux: git, proot-distro..."
-            # Don't hit the package mirror on every launch. An installed app must
-            # keep working when a mirror is offline or returns HTTP 429.
             if command -v git >/dev/null 2>&1 && command -v proot-distro >/dev/null 2>&1; then
-                teslaudio_progress "Dipendenze Termux già presenti: nessun accesso al mirror necessario."
+                teslaudio_progress "Dipendenze Termux già presenti: salto pkg install."
             else
-                teslaudio_progress "Mancano dipendenze Termux: installazione iniziale..."
+                teslaudio_progress "Installo dipendenze Termux mancanti..."
                 if ! pkg install -y git proot-distro; then
-                    teslaudio_progress "Il repository Termux non risponde. Apri Termux, esegui termux-change-repo, scegli un altro mirror e riprova."
+                    teslaudio_progress "Mirror Termux non disponibile: apri Termux, esegui termux-change-repo e scegli un mirror diverso."
                     exit 100
                 fi
-                command -v git >/dev/null 2>&1 && command -v proot-distro >/dev/null 2>&1 || {
-                    teslaudio_progress "Installazione Termux incompleta: git oppure proot-distro non trovato."
-                    exit 101
-                }
             fi
             teslaudio_progress "Controllo delle distribuzioni proot già installate..."
             if proot-distro list --quiet | grep -Fxq 'debian'; then
@@ -91,103 +85,10 @@ object TermuxBridge {
             }
             trap 'teslaudio_progress "Errore durante setup Debian (riga ${'$'}LINENO, exit $?)"' ERR
             teslaudio_progress "Verifica pacchetti Debian: git e certificati..."
-            if command -v git >/dev/null 2>&1 && dpkg-query -W -f='${' ca-certificates 2>/dev/null | grep -Fxq 'install ok installed'; then
-                teslaudio_progress "Pacchetti Debian di base già installati: salto apt-get."
+            if command -v git >/dev/null 2>&1 && test -s /etc/ssl/certs/ca-certificates.crt; then
+                teslaudio_progress "Dipendenze Debian presenti: non occorre aggiornare APT."
             else
-                teslaudio_progress "Configurazione iniziale dei pacchetti Debian..."
-                apt-get update -qq
-                apt-get install -y --no-install-recommends git ca-certificates
-            fi
-            if [[ ! -d /root/teslaudio/.git ]]; then
-                teslaudio_progress "Clonazione del repository Teslaudio..."
-                if [[ -e /root/teslaudio ]]; then
-                    teslaudio_progress "La cartella /root/teslaudio esiste ma non è un repository Git; non sarà sovrascritta."
-                    exit 12
-                fi
-                git clone --depth 1 '$repo' /root/teslaudio
-                changed=1
-            else
-                teslaudio_progress "Repository locale presente. Verifica degli aggiornamenti..."
-                cd /root/teslaudio
-                before="$(git rev-parse HEAD)"
-                if git pull --ff-only; then
-                    after="$(git rev-parse HEAD)"
-                    [[ "${'$'}before" == "${'$'}after" ]] && changed=0 || changed=1
-                else
-                    teslaudio_progress "GitHub non raggiungibile: utilizzo il codice già installato."
-                    changed=0
-                fi
-            fi
-            teslaudio_progress "Configurazione locale delle credenziali..."
-            mkdir -p /root/.config/teslaudio /root/.cache/teslaudio
-            umask 077
-            {
-                printf 'SOLOIST_API_KEY=%q\n' "$(printf %s '$k' | base64 -d)"
-                printf 'SPOTIFY_CLIENT_ID=%q\n' "$(printf %s '$c' | base64 -d)"
-            } > /root/.config/teslaudio/credentials.env
-            chmod 600 /root/.config/teslaudio/credentials.env
-            if [[ "${'$'}changed" == 1 || ! -x /root/teslaudio/server/.venv/bin/python || ! -x /root/.local/bin/soloist ]]; then
-                teslaudio_progress "Installazione Python, ambiente virtuale e Spotify Soloist..."
-                bash /root/teslaudio/scripts/install.sh
-                teslaudio_progress "Dipendenze Python e Soloist configurati."
-            else
-                teslaudio_progress "Dipendenze già presenti: non occorre reinstallare."
-            fi
-            teslaudio_progress "Installazione Teslaudio completata."
-            echo 'TESLAUDIO_SETUP_OK'
-            TESLAUDIO_DEBIAN_SETUP
-        """.trimIndent().replace("            TESLAUDIO_DEBIAN_SETUP","TESLAUDIO_DEBIAN_SETUP") + "\n"
-    }
-    fun launch() = """
-        set -Eeuo pipefail
-        exec proot-distro login debian -- /bin/bash /root/teslaudio/scripts/run.sh
-    """.trimIndent() + "\n"
-    fun shutdown() = """
-        set -Eeuo pipefail
-        echo '[Teslaudio] Arresto del processo Python tramite PID file...'
-        stop_result=0
-        proot-distro login debian -- /bin/bash /root/teslaudio/scripts/stop.sh || stop_result=${'$'}?
-        echo "[Teslaudio] Esito stop.sh: ${'$'}stop_result"
-        sessions="${'$'}(proot-distro ps)"
-        echo '[Teslaudio] Sessioni proot correnti:'
-        printf '%s\n' "${'$'}sessions"
-        targets="${'$'}(printf '%s\n' "${'$'}sessions" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
-        for pid in ${'$'}targets; do
-            case "${'$'}pid" in *[!0-9]*|'') echo "PID proot non valido: ${'$'}pid" >&2; exit 2;; esac
-            echo "[Teslaudio] Chiusura proot Teslaudio PID ${'$'}pid..."
-            proot-distro kill --signal TERM "${'$'}pid" || true
-        done
-        for attempt in 1 2 3 4 5 6 7 8; do
-            current="${'$'}(proot-distro ps)"
-            remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
-            [ -z "${'$'}remaining" ] && break
-            sleep 1
-        done
-        current="${'$'}(proot-distro ps)"
-        remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
-        for pid in ${'$'}remaining; do
-            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot ${'$'}pid..."
-            proot-distro kill --signal KILL "${'$'}pid" || true
-        done
-        backend_alive() {
-            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
-        }
-        for attempt in 1 2 3 4 5 6; do
-            if ! backend_alive; then
-                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
-                exit 0
-            fi
-            sleep 1
-        done
-        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
-        echo "[Teslaudio] Nessuna chiusura confermata. stop.sh exit=${'$'}stop_result" >&2
-        exit 9
-    """.trimIndent() + "\n"
-}
-}{Status}' ca-certificates 2>/dev/null | grep -Fxq 'install ok installed'; then
-                teslaudio_progress "Pacchetti Debian di base già installati: salto apt-get."
-            else
-                teslaudio_progress "Configurazione iniziale dei pacchetti Debian..."
+                teslaudio_progress "Installo le dipendenze Debian mancanti..."
                 apt-get update -qq
                 apt-get install -y --no-install-recommends git ca-certificates
             fi
