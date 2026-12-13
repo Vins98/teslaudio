@@ -14,9 +14,20 @@ progress() {
 }
 ROOT=/root/teslaudio
 cd "$ROOT"
-progress 'Preparazione pacchetti Debian (Python, PulseAudio, curl)...'
-apt-get update -qq
-apt-get install -y --no-install-recommends python3 python3-venv python3-pip pulseaudio pulseaudio-utils ca-certificates curl tar git
+progress 'Verifica pacchetti Debian (Python, PulseAudio, curl)...'
+missing=()
+for pkg in python3 python3-venv python3-pip pulseaudio pulseaudio-utils ca-certificates curl tar git; do
+  if ! dpkg-query -W "$pkg" 2>/dev/null | grep -q 'install ok installed'; then
+    missing+=("$pkg")
+  fi
+done
+if (("${#missing[@]}" > 0)); then
+  progress "Pacchetti mancanti: ${missing[*]}; aggiorno APT..."
+  apt-get update -qq
+  apt-get install -y --no-install-recommends "${missing[@]}"
+else
+  progress 'Pacchetti Debian già presenti: salto apt-get.'
+fi
 if [[ ! -x server/.venv/bin/python ]]; then progress 'Creazione ambiente virtuale Python...'; python3 -m venv server/.venv; fi
 progress 'Installazione dipendenze Python con pip...'
 server/.venv/bin/pip install --disable-pip-version-check -r server/requirements.txt
