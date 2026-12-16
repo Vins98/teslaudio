@@ -134,8 +134,10 @@ class MainActivity: Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor=bg;window.navigationBarColor=bg
         vault=Secrets(this);prefs=getSharedPreferences("settings",MODE_PRIVATE)
-        previousResultAt=startupPrefs.getLong("last_handled_at",
-            getSharedPreferences("execution",MODE_PRIVATE).getLong("at",0L))
+        val pendingStage=startupPrefs.getString("stage","").orEmpty()
+        val previousDefault=if(pendingStage.isNotEmpty()) 0L
+            else getSharedPreferences("execution",MODE_PRIVATE).getLong("at",0L)
+        previousResultAt=startupPrefs.getLong("last_handled_at",previousDefault)
         val outer=vertical().apply {setBackgroundColor(bg);setPadding(dp(22),dp(26),dp(22),dp(26))}
         val header=LinearLayout(this).apply {orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
         val img=ImageView(this).apply {setImageResource(it.teslaudio.android.R.mipmap.ic_launcher);scaleType=ImageView.ScaleType.FIT_CENTER}
