@@ -27,7 +27,7 @@ Teslaudio è un progetto gratuito e open source che trasforma uno smartphone And
 
 **Quando hai finito**, premi **Arresta Teslaudio** nell'app. Puoi anche utilizzare l'azione Arresta dalla notifica: l'app ti chiederà conferma.
 
-**Dagli avvii successivi** Teslaudio usa direttamente il backend già installato: non serve reinstallare Debian, aggiornare i pacchetti o scaricare nuovamente il progetto. Per aggiornare il codice o sistemare un'installazione danneggiata, apri **Impostazioni → Ripara / aggiorna installazione**. Non cancella la distribuzione Debian né le credenziali.
+**Dagli avvii successivi** Teslaudio usa direttamente il backend già installato: non serve reinstallare Debian, aggiornare i pacchetti o scaricare nuovamente il progetto. Per aggiornare il codice o sistemare un'installazione danneggiata, apri **Impostazioni → Ripara / aggiorna installazione**. Non cancella la distribuzione Debian né le credenziali. Se cambi la Soloist API Key o il Client ID, Teslaudio applicherà automaticamente le nuove credenziali al primo avvio successivo, eseguendo una sola riconfigurazione.
 
 ## Come funziona (in breve)
 
