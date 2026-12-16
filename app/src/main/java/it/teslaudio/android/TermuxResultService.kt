@@ -16,8 +16,10 @@ class TermuxResultService:Service() {
         val err=listOf("Termux: $errMsg", "stderr: $stderr", "stdout: $stdout")
             .filter { it.substringAfter(": ").isNotBlank() }.joinToString("\n").takeLast(6000)
         val kind=intent?.getStringExtra("kind")?:"unknown"
+        val requestId=intent?.getStringExtra("request_id").orEmpty()
         getSharedPreferences("execution",MODE_PRIVATE).edit()
-            .putString("kind",kind).putInt("exit",exit).putInt("internal_error",internalError)
+            .putString("kind",kind).putString("request_id",requestId)
+            .putInt("exit",exit).putInt("internal_error",internalError)
             .putString("detail",err).putLong("at",System.currentTimeMillis()).apply()
         sendBroadcast(Intent("it.teslaudio.android.TERMUX_RESULT").setPackage(packageName))
         stopSelf(startId)
