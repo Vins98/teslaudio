@@ -585,7 +585,13 @@ class MainActivity: Activity() {
         val at=result.getLong("at",0)
         if(at>previousResultAt) {
             previousResultAt=at
-            if(result.getString("kind","")=="install") {
+            startupPrefs.edit().putLong("last_handled_at",at).apply()
+            val resultKind=result.getString("kind","").orEmpty()
+            val callbackId=result.getString("request_id","").orEmpty()
+            val matchingSetup=resultKind=="install" &&
+                startupPrefs.getString("stage","")=="install" &&
+                callbackId.isNotBlank() && callbackId==startupPrefs.getString("request_id","")
+            if(matchingSetup) {
                 val exit=result.getInt("exit",-999)
                 if(exit==0) {
                     installStartAt=0L
@@ -593,7 +599,9 @@ class MainActivity: Activity() {
                     installEvent("Configurazione terminata. Avvio dei servizi…")
                     prefs.edit().putBoolean("installed",true).apply()
                     if(pendingStartup){pendingStartup=false;startServices()}
+                    else clearStartupStage()
                 } else {
+                    clearStartupStage()
                     pendingStartup=false
                     installStartAt=0L
                     finishProgress(false)
@@ -610,7 +618,28 @@ class MainActivity: Activity() {
                         (if(detail.isBlank()) "Termux non ha restituito un messaggio diagnostico. Controlla il permesso RUN_COMMAND, la rete e i log di Termux." else "Dettagli restituiti da Termux:\\n$detail") +
                         "\\n\\nSe il problema persiste, verifica che Termux possa usare pkg, proot-distro e git.")
                 }
-            } else if(result.getString("kind","")=="stop" && phase==BackendPhase.STOPPING) {
+            } else if(resultKind=="run" &&
+                callbackId.isNotBlank() && callbackId==startupPrefs.getString("run_id","") &&
+                !startupPrefs.getBoolean("expected_stop",false)) {
+                // RUN_COMMAND returns this only after the backend process exits.
+                // Previously it was never surfaced: the UI only waited for HTTP.
+                val exit=result.getInt("exit",-999)
+                val internal=result.getInt("internal_error",-1)
+                val detail=result.getString("detail","").orEmpty()
+                if(phase==BackendPhase.STARTING || phase==BackendPhase.RUNNING) {
+                    startupQueued=false
+                    serviceStartAt=0L
+                    clearStartupStage()
+                    setPhase(BackendPhase.STOPPED)
+                    val setupMissing=exit==31 || exit==32 ||
+                        detail.contains("No such file or directory",true)
+                    val explanation=if(setupMissing)
+                        "I file di avvio o Debian non risultano disponibili. Apri Impostazioni → Ripara / aggiorna installazione."
+                        else "Il processo Termux/proot è terminato. Verifica eventuali restrizioni batteria su Teslaudio e Termux."
+                    showError("Backend terminato durante l'avvio",
+                        "Exit code: $exit · Errore Termux: $internal\\n\\n$explanation\\n\\n$detail")
+                }
+            } else if(resultKind=="stop" && phase==BackendPhase.STOPPING) {
                 val exit=result.getInt("exit",-999)
                 stopAcknowledged=true
                 stopCommandDetail=result.getString("detail","").orEmpty()
@@ -668,6 +697,7 @@ class MainActivity: Activity() {
                 if(phase==BackendPhase.STOPPING) {
                     // Ignore a stale positive /health while termination is in progress.
                     if(stopAcknowledged && !healthy) {
+                        startupPrefs.edit().remove("run_id").remove("expected_stop").apply()
                         stopStartedAt=0L
                         stopAcknowledged=false
                         lastError=null
@@ -693,6 +723,7 @@ class MainActivity: Activity() {
                     }
                 } else if(healthy) {
                     lastError=null
+                    if(startupQueued) clearStartupStage()
                     startupQueued=false
                     startupTimeoutShown=false
                     setPhase(BackendPhase.RUNNING)
@@ -710,10 +741,12 @@ class MainActivity: Activity() {
                     System.currentTimeMillis()-serviceStartAt>45000L) {
                     startupTimeoutShown=true
                     startupQueued=false
+                    clearStartupStage()
                     setPhase(BackendPhase.STOPPED)
                     showError("Il backend non risponde",
-                        "Il comando di avvio è stato inviato a Termux, ma http://127.0.0.1:8080/health non risponde dopo 45 secondi.\\n\\n" +
-                        "Verifica che Termux sia aperto, che Debian e Soloist siano installati, e controlla i log in Termux.")
+                        "Termux ha ricevuto la richiesta di avvio, ma il backend non risponde entro 45 secondi.\\n\\n" +
+                        "Se Termux non mostra sessioni proot, verifica l'autorizzazione RUN_COMMAND e le restrizioni batteria. " +
+                        "Un eventuale exit code arriverà quando il comando Termux terminerà. Per problemi di installazione usa Impostazioni → Ripara / aggiorna installazione.")
                 } else if(phase==BackendPhase.RUNNING && !healthy) {
                     setPhase(BackendPhase.STOPPED)
                     if(lastError==null){
