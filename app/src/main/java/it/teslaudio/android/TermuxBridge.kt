@@ -13,7 +13,7 @@ object TermuxBridge {
         ctx.packageManager.getPackageInfo("com.termux",0);true
     }catch (_:Exception){false}
     private fun encoded(x:String)=Base64.encodeToString(x.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-    fun execute(ctx:Context,script:String, kind:String) {
+    fun execute(ctx:Context,script:String, kind:String, requestId:String=java.util.UUID.randomUUID().toString()) {
         val intent=Intent("com.termux.RUN_COMMAND").apply {
             setClassName("com.termux","com.termux.app.RunCommandService")
             putExtra("com.termux.RUN_COMMAND_PATH",PREFIX+"bash")
@@ -23,13 +23,18 @@ object TermuxBridge {
             putExtra("com.termux.RUN_COMMAND_BACKGROUND",true)
             putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL","Teslaudio · $kind")
         }
-        if(kind != "run") {
-            val i=Intent(ctx,TermuxResultService::class.java).putExtra("kind",kind)
-            val result=PendingIntent.getService(ctx,seq.incrementAndGet(),i,
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE)
-            intent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", result)
+        // Include run: its PendingIntent returns only when the long-lived
+        // backend command exits. This is how we diagnose early proot crashes.
+        val i=Intent(ctx,TermuxResultService::class.java).apply {
+            putExtra("kind",kind)
+            putExtra("request_id",requestId)
+            data=android.net.Uri.parse("teslaudio://termux-result/$kind/$requestId")
         }
-        ctx.startService(intent)
+        val result=PendingIntent.getService(ctx,seq.incrementAndGet(),i,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE)
+        intent.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT",result)
+        val accepted=ctx.startService(intent)
+        check(accepted!=null){"Android non ha accettato il comando RUN_COMMAND di Termux"}
     }
     fun bootstrap(repo:String,key:String,clientId:String, progressPort:Int, progressToken:String):String {
         require(repo.matches(Regex("https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:\\.git)?")))
@@ -134,6 +139,16 @@ object TermuxBridge {
     }
     fun launch() = """
         set -Eeuo pipefail
+        trap 'echo "[Teslaudio] Launch Termux fallito (riga $LINENO, exit $?)" >&2' ERR
+        if ! command -v proot-distro >/dev/null 2>&1; then
+            echo '[Teslaudio] proot-distro non installato: usa Ripara installazione.' >&2
+            exit 31
+        fi
+        if ! proot-distro list --quiet | grep -Fxq debian; then
+            echo '[Teslaudio] Debian non trovata: usa Ripara installazione.' >&2
+            exit 32
+        fi
+        echo '[Teslaudio] Avvio proot Debian e backend Python...'
         exec proot-distro login debian -- /bin/bash /root/teslaudio/scripts/run.sh
     """.trimIndent() + "\n"
     fun shutdown() = """
