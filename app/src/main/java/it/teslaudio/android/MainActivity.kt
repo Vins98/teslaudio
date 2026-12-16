@@ -542,9 +542,17 @@ class MainActivity: Activity() {
     private fun openUrl(url:String) {startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))}
     private fun toast(text:String)=Toast.makeText(this,text,Toast.LENGTH_LONG).show()
     private fun saveCredentials(showConfirmation:Boolean = true) {
-        vault.save("soloist",keyField.text.toString().trim())
-        vault.save("client",clientField.text.toString().trim())
-        if(showConfirmation) toast("Credenziali salvate")
+        val key=keyField.text.toString().trim()
+        val client=clientField.text.toString().trim()
+        val changed=vault.read("soloist")!=key || vault.read("client")!=client
+        vault.save("soloist",key)
+        vault.save("client",client)
+        // Configuration is intentionally skipped on normal startup. If keys
+        // change, sync them to Debian once during the next start instead.
+        if(changed && prefs.getBoolean("installed",false)) {
+            prefs.edit().putBoolean("installed",false).apply()
+        }
+        if(showConfirmation) toast(if(changed)"Credenziali salvate. Saranno applicate al prossimo avvio." else "Credenziali salvate")
     }
     private fun hasWifi():Boolean {
         val cm=getSystemService(ConnectivityManager::class.java)
