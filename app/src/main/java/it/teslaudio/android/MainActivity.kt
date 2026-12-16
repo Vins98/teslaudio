@@ -644,6 +644,8 @@ class MainActivity: Activity() {
                     progressServer=null
                     clearStartupStage()
                     setPhase(BackendPhase.STOPPED)
+                    stopVpnAfterFailure()
+                    startupPrefs.edit().remove("run_id").apply()
                     val setupMissing=exit==31 || exit==32 ||
                         detail.contains("No such file or directory",true)
                     val explanation=if(setupMissing)
@@ -757,21 +759,19 @@ class MainActivity: Activity() {
                     startupQueued && !startupTimeoutShown && serviceStartAt>0L &&
                     System.currentTimeMillis()-serviceStartAt>45000L) {
                     startupTimeoutShown=true
-                    startupQueued=false
                     val acknowledged=startupPrefs.getBoolean("run_ack",false)
-                    progressServer?.close()
-                    progressServer=null
-                    clearStartupStage()
-                    setPhase(BackendPhase.STOPPED)
-                    val explanation=if(acknowledged)
-                        "Termux ha confermato di aver eseguito lo script, ma il backend HTTP non è partito. Controlla proot e i log."
-                        else
-                        "Termux NON ha confermato l'esecuzione dello script. Verifica RUN_COMMAND, allow-external-apps e le restrizioni batteria di Termux."
-                    showError("Il backend non risponde",
-                        "Nessuna risposta da /health dopo 45 secondi.\\n\\n$explanation\\n\\n" +
-                        "Se mancano i componenti usa Impostazioni → Ripara / aggiorna installazione.")
+                    // A slow command is still in flight; do not allow duplicate starts.
+                    status.text="Avvio servizi in ritardo…"
+                    message.text=if(acknowledged) "Termux ha ricevuto il comando; attendo il backend." else "Attendo conferma da Termux."
+                    installEvent("Il backend non risponde ancora dopo 45 secondi.")
+                } else if(phase==BackendPhase.STARTING && startupQueued && serviceStartAt>0L &&
+                    System.currentTimeMillis()-serviceStartAt>180000L) {
+                    // Use the ordinary verified shutdown path before permitting another start.
+                    setPhase(BackendPhase.RUNNING)
+                    stopTeslaudio()
                 } else if(phase==BackendPhase.RUNNING && !healthy) {
                     setPhase(BackendPhase.STOPPED)
+                    stopVpnAfterFailure()
                     if(lastError==null){
                         status.text="Teslaudio non attivo"
                         status.setTextColor(Color.WHITE)
@@ -802,6 +802,12 @@ class MainActivity: Activity() {
     private fun setPhase(value:BackendPhase) {
         phase=value
         updateControlButtons()
+    }
+
+    private fun stopVpnAfterFailure() {
+        try {
+            startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
+        }catch(_:Exception){}
     }
 
     private fun startTeslaudio() {
