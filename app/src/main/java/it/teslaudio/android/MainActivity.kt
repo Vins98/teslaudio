@@ -261,7 +261,26 @@ class MainActivity: Activity() {
         gap(repositoryInfo,9)
         repositoryInfo.addView(label("Repository ufficiale · Vins98/teslaudio",14f,Color.WHITE,true))
         gap(repositoryInfo,5)
-        repositoryInfo.addView(label("Il codice viene scaricato e aggiornato automaticamente da GitHub. Non occorre configurare alcun indirizzo.",12f,muted))
+        repositoryInfo.addView(label("Teslaudio riutilizza l'installazione esistente ad ogni avvio. Per reinstallare le dipendenze o aggiornare il codice da GitHub usa Ripara installazione.",12f,muted))
+        gap(repositoryInfo,12)
+        val repairButton=button("Ripara / aggiorna installazione")
+        repositoryInfo.addView(repairButton)
+        repairButton.setOnClickListener {
+            if(phase!=BackendPhase.STOPPED) {
+                toast("Arresta Teslaudio prima di eseguire la riparazione.")
+            }else{
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Riparare Teslaudio?")
+                    .setMessage("Il prossimo avvio riconfigurerà Debian, verificherà le dipendenze e aggiornerà il codice. Le credenziali e la distribuzione Debian esistente non verranno cancellate.")
+                    .setPositiveButton("Ripara"){_,_->
+                        prefs.edit().putBoolean("installed",false).apply()
+                        showPage(0)
+                        startTeslaudio()
+                    }
+                    .setNegativeButton("Annulla",null)
+                    .show()
+            }
+        }
         settingsPage.addView(repositoryInfo)
         val control=card()
         control.addView(label("CONTROLLO",12f,accent,true));gap(control,12)
@@ -805,8 +824,15 @@ class MainActivity: Activity() {
             startActivityForResult(consent,100)
             return
         }
-        beginInstall()
+        launchConfiguredOrInstall()
     }
+
+    private fun launchConfiguredOrInstall() {
+        // Fast path: no pkg, apt, git pull or pip during normal use.
+        if(prefs.getBoolean("installed",false)) startServices()
+        else beginInstall()
+    }
+
     @Deprecated("VPN system consent")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
@@ -817,7 +843,7 @@ class MainActivity: Activity() {
             }
         }
         if(requestCode==100) {
-            if(resultCode==RESULT_OK)beginInstall()
+            if(resultCode==RESULT_OK)launchConfiguredOrInstall()
             else {
                 setPhase(BackendPhase.STOPPED)
                 showError("VPN non autorizzata", "Android ha rifiutato o annullato la richiesta VPN. Teslaudio richiede VpnService per raggiungere 6.6.6.6 dal browser Tesla. Premi Avvia e autorizza la VPN di Teslaudio.")
