@@ -43,6 +43,8 @@ class MainActivity: Activity() {
     private val pool=Executors.newSingleThreadExecutor()
     private lateinit var vault:Secrets
     private lateinit var prefs:android.content.SharedPreferences
+    private val startupPrefs by lazy { getSharedPreferences("startup_runtime",MODE_PRIVATE) }
+    private var startRequestId=""
     private lateinit var status:TextView
     private lateinit var message:TextView
     private lateinit var start:Button
@@ -132,7 +134,8 @@ class MainActivity: Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor=bg;window.navigationBarColor=bg
         vault=Secrets(this);prefs=getSharedPreferences("settings",MODE_PRIVATE)
-        previousResultAt=getSharedPreferences("execution",MODE_PRIVATE).getLong("at",0L)
+        previousResultAt=startupPrefs.getLong("last_handled_at",
+            getSharedPreferences("execution",MODE_PRIVATE).getLong("at",0L))
         val outer=vertical().apply {setBackgroundColor(bg);setPadding(dp(22),dp(26),dp(22),dp(26))}
         val header=LinearLayout(this).apply {orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
         val img=ImageView(this).apply {setImageResource(it.teslaudio.android.R.mipmap.ic_launcher);scaleType=ImageView.ScaleType.FIT_CENTER}
@@ -355,10 +358,68 @@ class MainActivity: Activity() {
         termuxPage.addView(label("Rootless • Nessun dominio • Solo rete locale",12f,muted))
         showPage(0)
         setContentView(ScrollView(this).apply{isFillViewport=true;addView(outer)})
+        restorePendingStart(savedInstanceState)
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),200)
         handler.post { handleLaunchAction(intent) }
     }
+    private fun saveStartupStage(stage:String,requestId:String,startedAt:Long) {
+        startRequestId=requestId
+        startupPrefs.edit()
+            .putString("stage",stage)
+            .putString("request_id",requestId)
+            .putLong("started_at",startedAt)
+            .commit()
+    }
+
+    private fun clearStartupStage() {
+        startupPrefs.edit()
+            .remove("stage").remove("request_id").remove("started_at")
+            .apply()
+    }
+
+    private fun restorePendingStart(savedInstanceState:Bundle?) {
+        pendingTermuxStart=savedInstanceState?.getBoolean("pending_termux_start") ?: false
+        batterySettingsPending=savedInstanceState?.getBoolean("pending_battery") ?: false
+        batteryPromptedForStart=savedInstanceState?.getBoolean("battery_prompted") ?: false
+        val stage=startupPrefs.getString("stage","").orEmpty()
+        val started=startupPrefs.getLong("started_at",0L)
+        val age=System.currentTimeMillis()-started
+        if(stage.isEmpty()) {
+            if(pendingTermuxStart || batterySettingsPending) setPhase(BackendPhase.STARTING)
+            return
+        }
+        // Keep the command identity across Activity recreation, but never
+        // hold the UI in an ancient STARTING state after a process was killed.
+        if(started<=0L || age<0L || age>15*60*1000L) {
+            clearStartupStage()
+            return
+        }
+        startRequestId=startupPrefs.getString("request_id","").orEmpty()
+        setPhase(BackendPhase.STARTING)
+        if(stage=="install") {
+            pendingStartup=true
+            installStartAt=started
+            progressPanel.visibility=View.VISIBLE
+            progressStage.text="Installazione in corso in Termux…"
+            progressOutput.text="Installazione recuperata dopo la riapertura dell'app. Il risultato del comando verrà letto quando Termux avrà concluso."
+            status.text="Preparazione Teslaudio…"
+            message.text="Attendo la conclusione della configurazione Termux."
+        }else if(stage=="run") {
+            startupQueued=true
+            serviceStartAt=started
+            status.text="Avvio servizi in corso…"
+            message.text="Attendo il backend e verifico la risposta HTTP."
+        }
+    }
+
+    override fun onSaveInstanceState(outState:Bundle) {
+        outState.putBoolean("pending_termux_start",pendingTermuxStart)
+        outState.putBoolean("pending_battery",batterySettingsPending)
+        outState.putBoolean("battery_prompted",batteryPromptedForStart)
+        super.onSaveInstanceState(outState)
+    }
+
     private fun hasTermuxPermission():Boolean =
         checkSelfPermission("com.termux.permission.RUN_COMMAND")==PackageManager.PERMISSION_GRANTED
 
