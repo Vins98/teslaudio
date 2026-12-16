@@ -410,7 +410,8 @@ class MainActivity: Activity() {
         }
         // Keep the command identity across Activity recreation, but never
         // hold the UI in an ancient STARTING state after a process was killed.
-        if(started<=0L || age<0L || age>15*60*1000L) {
+        val maxAge=if(stage=="install") 4*60*60*1000L else 3*60*1000L
+        if(started<=0L || age<0L || age>maxAge) {
             clearStartupStage()
             return
         }
