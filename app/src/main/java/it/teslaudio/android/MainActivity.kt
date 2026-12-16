@@ -858,6 +858,8 @@ class MainActivity: Activity() {
         message.text="Termux sta verificando o installando Debian, Soloist e le dipendenze."
         pendingStartup=true
         installStartAt=System.currentTimeMillis()
+        val requestId=java.util.UUID.randomUUID().toString()
+        saveStartupStage("install",requestId,installStartAt)
         installTimeoutShown=false
         progressPanel.visibility=View.VISIBLE
         progressSpinner.visibility=View.VISIBLE
@@ -869,8 +871,9 @@ class MainActivity: Activity() {
             progressServer=TeslaProgress { line -> handler.post { installEvent(line) } }
             val receiver=progressServer!!
             TermuxBridge.execute(this,TermuxBridge.bootstrap(REPO_URL,
-                vault.read("soloist"),vault.read("client"),receiver.port,receiver.token),"install")
+                vault.read("soloist"),vault.read("client"),receiver.port,receiver.token),"install",requestId)
         }catch(e:Exception) {
+            clearStartupStage()
             pendingStartup=false
             installStartAt=0L
             finishProgress(false)
@@ -879,20 +882,32 @@ class MainActivity: Activity() {
         }
     }
     private fun startServices() {
+        pendingStartup=false
+        serviceStartAt=System.currentTimeMillis()
+        val requestId=java.util.UUID.randomUUID().toString()
+        saveStartupStage("run",requestId,serviceStartAt)
+        startupPrefs.edit().putString("run_id",requestId)
+            .putBoolean("expected_stop",false).commit()
+        startupQueued=true
+        startupTimeoutShown=false
+        setPhase(BackendPhase.STARTING)
+        status.text="Avvio dei servizi…"
+        message.text="Invio il comando a Termux e verifico il backend HTTP."
         try {
-            TermuxBridge.execute(this,TermuxBridge.launch(),"run")
+            TermuxBridge.execute(this,TermuxBridge.launch(),"run",requestId)
             val vpn=Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_START}
             startForegroundService(vpn)
-            startupQueued=true
-            setPhase(BackendPhase.STARTING)
-            status.text="Avvio dei servizi…"
-            message.text="Attendo che il backend Python risponda su /health."
-            serviceStartAt=System.currentTimeMillis()
-            startupTimeoutShown=false
         }catch(e:Exception){
+            clearStartupStage()
+            startupPrefs.edit().remove("run_id").apply()
+            serviceStartAt=0L
             startupQueued=false
             setPhase(BackendPhase.STOPPED)
-            showError("Impossibile avviare i servizi", "Il comando di avvio Termux o il servizio VPN non sono stati avviati.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
+            try {
+                startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
+            }catch(_:Exception){}
+            showError("Impossibile avviare i servizi",
+                "Android o Termux ha rifiutato il comando di avvio.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
     private fun stopTeslaudio() {
@@ -901,12 +916,15 @@ class MainActivity: Activity() {
         stopAcknowledged=false
         stopStartedAt=System.currentTimeMillis()
         stopCommandDetail=""
+        startupPrefs.edit().putBoolean("expected_stop",true).apply()
+        clearStartupStage()
         setPhase(BackendPhase.STOPPING)
         status.text="Arresto Teslaudio…"
         message.text="Termino la sessione Debian di Teslaudio e verifico la chiusura del backend."
         try {
             TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop")
         }catch(e:Exception) {
+            startupPrefs.edit().putBoolean("expected_stop",false).apply()
             stopStartedAt=0L
             setPhase(if(running)BackendPhase.RUNNING else BackendPhase.STOPPED)
             showError("Arresto Termux non riuscito",
