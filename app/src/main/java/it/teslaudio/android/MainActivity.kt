@@ -626,9 +626,11 @@ class MainActivity: Activity() {
                 val exit=result.getInt("exit",-999)
                 val internal=result.getInt("internal_error",-1)
                 val detail=result.getString("detail","").orEmpty()
-                if(phase==BackendPhase.STARTING || phase==BackendPhase.RUNNING) {
+                if(phase!=BackendPhase.STOPPING) {
                     startupQueued=false
                     serviceStartAt=0L
+                    progressServer?.close()
+                    progressServer=null
                     clearStartupStage()
                     setPhase(BackendPhase.STOPPED)
                     val setupMissing=exit==31 || exit==32 ||
@@ -723,7 +725,11 @@ class MainActivity: Activity() {
                     }
                 } else if(healthy) {
                     lastError=null
-                    if(startupQueued) clearStartupStage()
+                    if(startupQueued) {
+                        clearStartupStage()
+                        progressServer?.close()
+                        progressServer=null
+                    }
                     startupQueued=false
                     startupTimeoutShown=false
                     setPhase(BackendPhase.RUNNING)
@@ -741,12 +747,18 @@ class MainActivity: Activity() {
                     System.currentTimeMillis()-serviceStartAt>45000L) {
                     startupTimeoutShown=true
                     startupQueued=false
+                    val acknowledged=startupPrefs.getBoolean("run_ack",false)
+                    progressServer?.close()
+                    progressServer=null
                     clearStartupStage()
                     setPhase(BackendPhase.STOPPED)
+                    val explanation=if(acknowledged)
+                        "Termux ha confermato di aver eseguito lo script, ma il backend HTTP non è partito. Controlla proot e i log."
+                        else
+                        "Termux NON ha confermato l'esecuzione dello script. Verifica RUN_COMMAND, allow-external-apps e le restrizioni batteria di Termux."
                     showError("Il backend non risponde",
-                        "Termux ha ricevuto la richiesta di avvio, ma il backend non risponde entro 45 secondi.\\n\\n" +
-                        "Se Termux non mostra sessioni proot, verifica l'autorizzazione RUN_COMMAND e le restrizioni batteria. " +
-                        "Un eventuale exit code arriverà quando il comando Termux terminerà. Per problemi di installazione usa Impostazioni → Ripara / aggiorna installazione.")
+                        "Nessuna risposta da /health dopo 45 secondi.\\n\\n$explanation\\n\\n" +
+                        "Se mancano i componenti usa Impostazioni → Ripara / aggiorna installazione.")
                 } else if(phase==BackendPhase.RUNNING && !healthy) {
                     setPhase(BackendPhase.STOPPED)
                     if(lastError==null){
@@ -920,17 +932,30 @@ class MainActivity: Activity() {
         val requestId=java.util.UUID.randomUUID().toString()
         saveStartupStage("run",requestId,serviceStartAt)
         startupPrefs.edit().putString("run_id",requestId)
-            .putBoolean("expected_stop",false).commit()
+            .putBoolean("expected_stop",false).putBoolean("run_ack",false).commit()
         startupQueued=true
         startupTimeoutShown=false
         setPhase(BackendPhase.STARTING)
         status.text="Avvio dei servizi…"
         message.text="Invio il comando a Termux e verifico il backend HTTP."
         try {
-            TermuxBridge.execute(this,TermuxBridge.launch(),"run",requestId)
+            progressServer?.close()
+            progressServer=TeslaProgress { line ->
+                handler.post {
+                    if(phase==BackendPhase.STARTING &&
+                        startupPrefs.getString("stage","")=="run") {
+                        startupPrefs.edit().putBoolean("run_ack",true).apply()
+                        message.text=line
+                    }
+                }
+            }
+            val receiver=progressServer!!
+            TermuxBridge.execute(this,TermuxBridge.launch(receiver.port,receiver.token),"run",requestId)
             val vpn=Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_START}
             startForegroundService(vpn)
         }catch(e:Exception){
+            progressServer?.close()
+            progressServer=null
             clearStartupStage()
             startupPrefs.edit().remove("run_id").apply()
             serviceStartAt=0L
