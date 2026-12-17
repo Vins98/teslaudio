@@ -89,6 +89,7 @@ class MainActivity: Activity() {
     private var batterySettingsPending=false
     private var pendingAutomationStop=false
     private var running=false
+    private var consecutiveHealthFailures=0
     private var startupQueued=false
     private var pendingStartup=false
     private var vpnConsentGranted=false
@@ -673,9 +674,11 @@ class MainActivity: Activity() {
                     startupPrefs.edit().remove("run_id").apply()
                     val setupMissing=exit==31 || exit==32 ||
                         detail.contains("No such file or directory",true)
-                    val explanation=if(setupMissing)
-                        "I file di avvio o Debian non risultano disponibili. Apri Impostazioni → Ripara / aggiorna installazione."
-                        else "Il processo Termux/proot è terminato. Verifica eventuali restrizioni batteria su Teslaudio e Termux."
+                    val explanation=when {
+                        setupMissing -> "I file di avvio o Debian non risultano disponibili. Apri Impostazioni → Ripara / aggiorna installazione."
+                        exit==137 || exit==9 || detail.contains("SIGKILL",true) -> "Possibile terminazione forzata (SIGKILL). Verifica le restrizioni batteria su Teslaudio e Termux e i log Android. Il codice non identifica da solo il Phantom Process Killer."
+                        else -> "Il processo Termux/proot è terminato. Verifica eventuali restrizioni batteria su Teslaudio e Termux."
+                    }
                     showError("Backend terminato durante l'avvio",
                         "Exit code: $exit · Errore Termux: $internal\\n\\n$explanation\\n\\n$detail")
                 }
@@ -724,6 +727,7 @@ class MainActivity: Activity() {
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
+                consecutiveHealthFailures=if(healthy) 0 else (consecutiveHealthFailures+1).coerceAtMost(3)
                 if(pendingAutomationStop) {
                     pendingAutomationStop=false
                     if(phase==BackendPhase.STOPPING || (phase==BackendPhase.STARTING && !healthy)) return@post
@@ -800,7 +804,7 @@ class MainActivity: Activity() {
                     // Use the ordinary verified shutdown path before permitting another start.
                     setPhase(BackendPhase.RUNNING)
                     stopTeslaudio()
-                } else if(phase==BackendPhase.RUNNING && !healthy) {
+                } else if(phase==BackendPhase.RUNNING && !healthy && consecutiveHealthFailures>=3) {
                     setPhase(BackendPhase.STOPPED)
                     stopVpnAfterFailure()
                     if(lastError==null){
