@@ -412,7 +412,7 @@ class MainActivity: Activity() {
         }
         // Keep the command identity across Activity recreation, but never
         // hold the UI in an ancient STARTING state after a process was killed.
-        val maxAge=if(stage=="install") 4*60*60*1000L else 3*60*1000L
+        val maxAge=if(stage=="install") 4*60*60*1000L else 4*60*60*1000L
         if(started<=0L || age<0L || age>maxAge) {
             clearStartupStage()
             return
@@ -592,18 +592,29 @@ class MainActivity: Activity() {
         val install=prefs.getBoolean("installed",false)
         installLabel.text=if(install)"● Backend · Configurato" else "○ Backend · Prima installazione necessaria"
         installLabel.setTextColor(if(install)accent else muted)
+        val activeId=when {
+            phase==BackendPhase.STOPPING -> startupPrefs.getString("stop_id","").orEmpty()
+            startupPrefs.getString("stage","")=="install" -> startupPrefs.getString("request_id","").orEmpty()
+            else -> startupPrefs.getString("run_id","").orEmpty()
+        }
+        val specific=getSharedPreferences("execution_by_id",MODE_PRIVATE)
+        val payload=if(activeId.isNotBlank()) specific.getString(activeId,null) else null
         val result=getSharedPreferences("execution",MODE_PRIVATE)
-        val at=result.getLong("at",0)
-        if(at>previousResultAt) {
+        val record=payload?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+        val at=record?.optLong("at") ?: result.getLong("at",0)
+        val candidateId=record?.optString("request_id") ?: result.getString("request_id","").orEmpty()
+        fun resultInt(key:String,default:Int)=record?.optInt(key,default) ?: result.getInt(key,default)
+        fun resultString(key:String)=record?.optString(key) ?: result.getString(key,"").orEmpty()
+        if(activeId.isNotBlank() && candidateId==activeId && (record!=null || at>previousResultAt)) {
             previousResultAt=at
             startupPrefs.edit().putLong("last_handled_at",at).apply()
-            val resultKind=result.getString("kind","").orEmpty()
-            val callbackId=result.getString("request_id","").orEmpty()
+            val resultKind=resultString("kind")
+            val callbackId=candidateId
             val matchingSetup=resultKind=="install" &&
                 startupPrefs.getString("stage","")=="install" &&
                 callbackId.isNotBlank() && callbackId==startupPrefs.getString("request_id","")
             if(matchingSetup) {
-                val exit=result.getInt("exit",-999)
+                val exit=resultInt("exit",-999)
                 if(exit==0) {
                     installStartAt=0L
                     finishProgress(true)
@@ -617,9 +628,9 @@ class MainActivity: Activity() {
                     installStartAt=0L
                     finishProgress(false)
                     setPhase(BackendPhase.STOPPED)
-                    val code=result.getInt("exit",-999)
-                    val internal=result.getInt("internal_error",-1)
-                    val detail=result.getString("detail","").orEmpty()
+                    val code=resultInt("exit",-999)
+                    val internal=resultInt("internal_error",-1)
+                    val detail=resultString("detail")
                     val mirrorFailure=code==100 && (detail.contains("429 Too Many Requests",ignoreCase=true) || detail.contains("Failed to fetch",ignoreCase=true))
                     if(mirrorFailure) {
                         showError("Mirror Termux temporaneamente non disponibile",
@@ -634,9 +645,9 @@ class MainActivity: Activity() {
                 !startupPrefs.getBoolean("expected_stop",false)) {
                 // RUN_COMMAND returns this only after the backend process exits.
                 // Previously it was never surfaced: the UI only waited for HTTP.
-                val exit=result.getInt("exit",-999)
-                val internal=result.getInt("internal_error",-1)
-                val detail=result.getString("detail","").orEmpty()
+                val exit=resultInt("exit",-999)
+                val internal=resultInt("internal_error",-1)
+                val detail=resultString("detail")
                 if(phase!=BackendPhase.STOPPING) {
                     startupQueued=false
                     serviceStartAt=0L
@@ -644,6 +655,8 @@ class MainActivity: Activity() {
                     progressServer=null
                     clearStartupStage()
                     setPhase(BackendPhase.STOPPED)
+                    stopVpnAfterFailure()
+                    startupPrefs.edit().remove("run_id").apply()
                     val setupMissing=exit==31 || exit==32 ||
                         detail.contains("No such file or directory",true)
                     val explanation=if(setupMissing)
@@ -653,9 +666,9 @@ class MainActivity: Activity() {
                         "Exit code: $exit · Errore Termux: $internal\\n\\n$explanation\\n\\n$detail")
                 }
             } else if(resultKind=="stop" && phase==BackendPhase.STOPPING) {
-                val exit=result.getInt("exit",-999)
+                val exit=resultInt("exit",-999)
                 stopAcknowledged=true
-                stopCommandDetail=result.getString("detail","").orEmpty()
+                stopCommandDetail=resultString("detail")
                 if(exit!=0) {
                     stopStartedAt=0L
                     setPhase(if(running)BackendPhase.RUNNING else BackendPhase.STOPPED)
@@ -666,6 +679,7 @@ class MainActivity: Activity() {
                     message.text="Comando Termux completato. Verifico che il backend non risponda più."
                 }
             }
+            if(record!=null) specific.edit().remove(activeId).apply()
         }
         if(pendingStartup && installStartAt>0L) {
             val elapsed=(System.currentTimeMillis()-installStartAt)/1000L
@@ -710,7 +724,7 @@ class MainActivity: Activity() {
                 if(phase==BackendPhase.STOPPING) {
                     // Ignore a stale positive /health while termination is in progress.
                     if(stopAcknowledged && !healthy) {
-                        startupPrefs.edit().remove("run_id").remove("expected_stop").apply()
+                        startupPrefs.edit().remove("run_id").remove("expected_stop").remove("stop_id").apply()
                         stopStartedAt=0L
                         stopAcknowledged=false
                         lastError=null
@@ -757,21 +771,19 @@ class MainActivity: Activity() {
                     startupQueued && !startupTimeoutShown && serviceStartAt>0L &&
                     System.currentTimeMillis()-serviceStartAt>45000L) {
                     startupTimeoutShown=true
-                    startupQueued=false
                     val acknowledged=startupPrefs.getBoolean("run_ack",false)
-                    progressServer?.close()
-                    progressServer=null
-                    clearStartupStage()
-                    setPhase(BackendPhase.STOPPED)
-                    val explanation=if(acknowledged)
-                        "Termux ha confermato di aver eseguito lo script, ma il backend HTTP non è partito. Controlla proot e i log."
-                        else
-                        "Termux NON ha confermato l'esecuzione dello script. Verifica RUN_COMMAND, allow-external-apps e le restrizioni batteria di Termux."
-                    showError("Il backend non risponde",
-                        "Nessuna risposta da /health dopo 45 secondi.\\n\\n$explanation\\n\\n" +
-                        "Se mancano i componenti usa Impostazioni → Ripara / aggiorna installazione.")
+                    // A slow command is still in flight; do not allow duplicate starts.
+                    status.text="Avvio servizi in ritardo…"
+                    message.text=if(acknowledged) "Termux ha ricevuto il comando; attendo il backend." else "Attendo conferma da Termux."
+                    installEvent("Il backend non risponde ancora dopo 45 secondi.")
+                } else if(phase==BackendPhase.STARTING && startupQueued && serviceStartAt>0L &&
+                    System.currentTimeMillis()-serviceStartAt>180000L) {
+                    // Use the ordinary verified shutdown path before permitting another start.
+                    setPhase(BackendPhase.RUNNING)
+                    stopTeslaudio()
                 } else if(phase==BackendPhase.RUNNING && !healthy) {
                     setPhase(BackendPhase.STOPPED)
+                    stopVpnAfterFailure()
                     if(lastError==null){
                         status.text="Teslaudio non attivo"
                         status.setTextColor(Color.WHITE)
@@ -802,6 +814,12 @@ class MainActivity: Activity() {
     private fun setPhase(value:BackendPhase) {
         phase=value
         updateControlButtons()
+    }
+
+    private fun stopVpnAfterFailure() {
+        try {
+            startService(Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_STOP})
+        }catch(_:Exception){}
     }
 
     private fun startTeslaudio() {
@@ -991,7 +1009,9 @@ class MainActivity: Activity() {
         status.text="Arresto Teslaudio…"
         message.text="Termino la sessione Debian di Teslaudio e verifico la chiusura del backend."
         try {
-            TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop")
+            val stopId=java.util.UUID.randomUUID().toString()
+            startupPrefs.edit().putString("stop_id",stopId).commit()
+            TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop",stopId)
         }catch(e:Exception) {
             startupPrefs.edit().putBoolean("expected_stop",false).apply()
             stopStartedAt=0L
