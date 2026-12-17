@@ -10,22 +10,19 @@ import kotlin.concurrent.thread
 class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
     private val active=AtomicBoolean(false)
     private var ingress:ServerSocket?=null
-    private var httpAlias:ServerSocket?=null
-    @Volatile private var aliasStatus="non verificato"
     private var receiver:MulticastSocket?=null
     private var mdnsIssue:String?=null
     private var sent=0L
     private var received=0L
     private var address:Inet4Address?=null
     private val host="teslaudio-bridge.local."
-    private val alias="teslaudio.local."
     private val service="_spotify-connect._tcp.local."
     private val instance="Teslaudio._spotify-connect._tcp.local."
     val port:Int get()=ingress?.localPort ?: -1
     val ip:String get()=address?.hostAddress ?: "unknown"
     val status:String get()= "Hotspot $ip:$port · mDNS UDP 5353: " +
         (if(receiver!=null) "socket attivo; TX=$sent, RX=$received" else "non disponibile") +
-        (mdnsIssue?.let { " · $it" } ?: "") + " · Alias HTTP: $aliasStatus"
+        (mdnsIssue?.let { " · $it" } ?: "")
 
     companion object {
         fun findHotspot():Pair<NetworkInterface,Inet4Address>? {
@@ -55,43 +52,12 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
                     thread(isDaemon=true,name="teslaudio-zc-client"){relay(client)}
                 }
             }
-            openHttpAlias(addr)
             openMdns(network)
             true
         }catch(e:Exception){
             mdnsIssue="Bridge: ${e.javaClass.simpleName}: ${e.message}"
             close()
             false
-        }
-    }
-
-    private fun openHttpAlias(addr:Inet4Address) {
-        try {
-            val socket=ServerSocket().apply {
-                reuseAddress=true
-                bind(InetSocketAddress(addr,80),16)
-            }
-            httpAlias=socket
-            aliasStatus="porta 80 attiva"
-            thread(isDaemon=true,name="teslaudio-http-alias") {
-                while(active.get()) {
-                    val client=try{socket.accept()}catch(_:Exception){break}
-                    client.use {
-                        try {
-                            it.soTimeout=1500
-                            val response="HTTP/1.1 302 Found\r\nLocation: http://6.6.6.6:8080/\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            val buf=ByteArray(4096)
-                            if(it.getInputStream().read(buf)>0) {
-                                it.getOutputStream().write(response.toByteArray(Charsets.US_ASCII))
-                                it.getOutputStream().flush()
-                            }
-                        }catch(_:Exception){}
-                    }
-                }
-            }
-        }catch(e:Exception) {
-            aliasStatus="porta 80 non disponibile (${e.javaClass.simpleName}); prova :8080"
-            Log.i("TeslaudioHotspot",aliasStatus)
         }
     }
 
@@ -136,7 +102,7 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
                         received++
                         val txt=String(packet.data,packet.offset,packet.length,Charsets.ISO_8859_1).lowercase()
                         if(packet.length>=12 && (packet.data[packet.offset+2].toInt() and 0x80)==0 &&
-                            (txt.contains("_spotify-connect") || txt.contains("teslaudio-bridge") || txt.contains("teslaudio"))) announce()
+                            (txt.contains("_spotify-connect") || txt.contains("teslaudio-bridge"))) announce()
                     }catch(_:SocketTimeoutException){}catch(_:Exception){break}
                 }
             }
@@ -172,7 +138,7 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
         val out=ByteArrayOutputStream()
         val w=DataOutputStream(out)
         w.writeShort(0);w.writeShort(0x8400);w.writeShort(0)
-        w.writeShort(5);w.writeShort(0);w.writeShort(0)
+        w.writeShort(4);w.writeShort(0);w.writeShort(0)
         fun record(owner:String,type:Int,value:ByteArray,flush:Boolean=false){
             name(w,owner);w.writeShort(type);w.writeShort(1 or (if(flush)0x8000 else 0))
             w.writeInt(120);w.writeShort(value.size);w.write(value)
@@ -187,7 +153,6 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
         }
         record(instance,16,txt.toByteArray(),true)
         record(host,1,addr.address,true)
-        record(alias,1,addr.address,true)
         return out.toByteArray()
     }
     private fun announce(){
@@ -206,8 +171,6 @@ class HotspotConnectBridge(private val upstreamPort: Int) : AutoCloseable {
         active.set(false)
         try{ingress?.close()}catch(_:Exception){}
         try{receiver?.close()}catch(_:Exception){}
-        try{httpAlias?.close()}catch(_:Exception){}
-        httpAlias=null
         ingress=null;receiver=null;address=null
     }
 }
