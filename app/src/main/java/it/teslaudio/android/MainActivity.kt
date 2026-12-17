@@ -54,7 +54,6 @@ class MainActivity: Activity() {
     private lateinit var progressSpinner:ProgressBar
     private lateinit var progressStage:TextView
     private lateinit var progressOutput:TextView
-    private var progressServer:TeslaProgress?=null
     private val progressLines=ArrayDeque<String>()
     private lateinit var networkLabel:TextView
     private lateinit var discoveryLabel:TextView
@@ -89,6 +88,7 @@ class MainActivity: Activity() {
     private var batterySettingsPending=false
     private var pendingAutomationStop=false
     private var running=false
+    private var consecutiveHealthFailures=0
     private var startupQueued=false
     private var pendingStartup=false
     private var vpnConsentGranted=false
@@ -403,6 +403,16 @@ class MainActivity: Activity() {
         pendingTermuxStart=savedInstanceState?.getBoolean("pending_termux_start") ?: false
         batterySettingsPending=savedInstanceState?.getBoolean("pending_battery") ?: false
         batteryPromptedForStart=savedInstanceState?.getBoolean("battery_prompted") ?: false
+        val savedStop=startupPrefs.getLong("stop_started_at",0L)
+        if(savedStop>0L && startupPrefs.getString("stop_id","").orEmpty().isNotBlank()) {
+            stopStartedAt=savedStop
+            stopAcknowledged=startupPrefs.getBoolean("stop_ack",false)
+            stopCommandDetail=startupPrefs.getString("stop_detail","").orEmpty()
+            setPhase(BackendPhase.STOPPING)
+            status.text="Arresto Teslaudio…"
+            message.text="Ripristino la verifica dell'arresto."
+            return
+        }
         val stage=startupPrefs.getString("stage","").orEmpty()
         val started=startupPrefs.getLong("started_at",0L)
         val age=System.currentTimeMillis()-started
@@ -412,9 +422,10 @@ class MainActivity: Activity() {
         }
         // Keep the command identity across Activity recreation, but never
         // hold the UI in an ancient STARTING state after a process was killed.
-        val maxAge=if(stage=="install") 4*60*60*1000L else 4*60*60*1000L
+        val maxAge=4*60*60*1000L
         if(started<=0L || age<0L || age>maxAge) {
             clearStartupStage()
+            TeslaProgressRuntime.close()
             return
         }
         startRequestId=startupPrefs.getString("request_id","").orEmpty()
@@ -424,7 +435,10 @@ class MainActivity: Activity() {
             installStartAt=started
             progressPanel.visibility=View.VISIBLE
             progressStage.text="Installazione in corso in Termux…"
-            progressOutput.text="Installazione recuperata dopo la riapertura dell'app. Il risultato del comando verrà letto quando Termux avrà concluso."
+            progressLines.clear()
+            startupPrefs.getString("install_progress","").orEmpty().lines().filter{it.isNotBlank()}.takeLast(60).forEach{progressLines.addLast(it)}
+            progressOutput.text=progressLines.joinToString("\n").ifBlank{"Installazione recuperata dopo la riapertura dell’app."}
+            progressSpinner.visibility=View.VISIBLE
             status.text="Preparazione Teslaudio…"
             message.text="Attendo la conclusione della configurazione Termux."
         }else if(stage=="run") {
@@ -502,9 +516,9 @@ class MainActivity: Activity() {
     }
 
     private fun installEvent(line:String) {
-        if(progressLines.size>=60)progressLines.removeFirst()
-        progressLines.addLast(line)
-        progressOutput.text=progressLines.joinToString("\n")
+        TeslaProgressRuntime.append(applicationContext,line)
+        renderInstallProgress()
+
         progressStage.text=line
         if(pendingStartup) {
             status.text="Installazione in corso"
@@ -512,11 +526,21 @@ class MainActivity: Activity() {
         }
     }
 
+    private fun renderInstallProgress() {
+        val history=startupPrefs.getString("install_progress","").orEmpty()
+        if(history.isBlank())return
+        progressOutput.text=history
+        if(pendingStartup) {
+            val line=history.lineSequence().last()
+            progressStage.text=line
+            message.text=line
+        }
+    }
+
     private fun finishProgress(success:Boolean) {
         progressSpinner.visibility=View.GONE
         progressStage.text=if(success)"Installazione completata" else "Installazione interrotta"
-        progressServer?.close()
-        progressServer=null
+        TeslaProgressRuntime.close()
     }
 
     private fun showError(title:String,detail:String) {
@@ -651,25 +675,28 @@ class MainActivity: Activity() {
                 if(phase!=BackendPhase.STOPPING) {
                     startupQueued=false
                     serviceStartAt=0L
-                    progressServer?.close()
-                    progressServer=null
+                    TeslaProgressRuntime.close()
                     clearStartupStage()
                     setPhase(BackendPhase.STOPPED)
                     stopVpnAfterFailure()
                     startupPrefs.edit().remove("run_id").apply()
                     val setupMissing=exit==31 || exit==32 ||
                         detail.contains("No such file or directory",true)
-                    val explanation=if(setupMissing)
-                        "I file di avvio o Debian non risultano disponibili. Apri Impostazioni → Ripara / aggiorna installazione."
-                        else "Il processo Termux/proot è terminato. Verifica eventuali restrizioni batteria su Teslaudio e Termux."
+                    val explanation=when {
+                        setupMissing -> "I file di avvio o Debian non risultano disponibili. Apri Impostazioni → Ripara / aggiorna installazione."
+                        exit==137 || exit==9 || detail.contains("SIGKILL",true) -> "Possibile terminazione forzata (SIGKILL). Verifica le restrizioni batteria su Teslaudio e Termux e i log Android. Il codice non identifica da solo il Phantom Process Killer."
+                        else -> "Il processo Termux/proot è terminato. Verifica eventuali restrizioni batteria su Teslaudio e Termux."
+                    }
                     showError("Backend terminato durante l'avvio",
                         "Exit code: $exit · Errore Termux: $internal\\n\\n$explanation\\n\\n$detail")
                 }
             } else if(resultKind=="stop" && phase==BackendPhase.STOPPING) {
                 val exit=resultInt("exit",-999)
-                stopAcknowledged=true
+                stopAcknowledged=exit==0
                 stopCommandDetail=resultString("detail")
+                startupPrefs.edit().putBoolean("stop_ack",stopAcknowledged).putString("stop_detail",stopCommandDetail).commit()
                 if(exit!=0) {
+                    clearStopState()
                     stopStartedAt=0L
                     setPhase(if(running)BackendPhase.RUNNING else BackendPhase.STOPPED)
                     showError("Arresto Termux non riuscito",
@@ -682,6 +709,7 @@ class MainActivity: Activity() {
             if(record!=null) specific.edit().remove(activeId).apply()
         }
         if(pendingStartup && installStartAt>0L) {
+            renderInstallProgress()
             val elapsed=(System.currentTimeMillis()-installStartAt)/1000L
             val minutes=elapsed/60
             val seconds=elapsed%60
@@ -708,8 +736,10 @@ class MainActivity: Activity() {
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
+                consecutiveHealthFailures=if(healthy) 0 else (consecutiveHealthFailures+1).coerceAtMost(3)
                 if(pendingAutomationStop) {
                     pendingAutomationStop=false
+                    if(phase==BackendPhase.STOPPING || (phase==BackendPhase.STARTING && !healthy)) return@post
                     if(healthy && phase!=BackendPhase.STOPPING) {
                         setPhase(BackendPhase.RUNNING)
                         stopTeslaudio()
@@ -724,7 +754,8 @@ class MainActivity: Activity() {
                 if(phase==BackendPhase.STOPPING) {
                     // Ignore a stale positive /health while termination is in progress.
                     if(stopAcknowledged && !healthy) {
-                        startupPrefs.edit().remove("run_id").remove("expected_stop").remove("stop_id").apply()
+                        clearStopState()
+                        startupPrefs.edit().remove("run_id").apply()
                         stopStartedAt=0L
                         stopAcknowledged=false
                         lastError=null
@@ -736,6 +767,7 @@ class MainActivity: Activity() {
                         System.currentTimeMillis()-stopStartedAt>30000L) {
                         stopStartedAt=0L
                         val details=stopCommandDetail
+                        clearStopState()
                         setPhase(if(healthy)BackendPhase.RUNNING else BackendPhase.STOPPED)
                         showError("Arresto non confermato",
                             "Non ho ricevuto una conferma completa dell'arresto entro 30 secondi. " +
@@ -752,8 +784,7 @@ class MainActivity: Activity() {
                     lastError=null
                     if(startupQueued) {
                         clearStartupStage()
-                        progressServer?.close()
-                        progressServer=null
+                        TeslaProgressRuntime.close()
                     }
                     startupQueued=false
                     startupTimeoutShown=false
@@ -781,7 +812,7 @@ class MainActivity: Activity() {
                     // Use the ordinary verified shutdown path before permitting another start.
                     setPhase(BackendPhase.RUNNING)
                     stopTeslaudio()
-                } else if(phase==BackendPhase.RUNNING && !healthy) {
+                } else if(phase==BackendPhase.RUNNING && !healthy && consecutiveHealthFailures>=3) {
                     setPhase(BackendPhase.STOPPED)
                     stopVpnAfterFailure()
                     if(lastError==null){
@@ -938,12 +969,11 @@ class MainActivity: Activity() {
         progressPanel.visibility=View.VISIBLE
         progressSpinner.visibility=View.VISIBLE
         progressLines.clear()
+        startupPrefs.edit().remove("install_progress").apply()
         progressOutput.text=""
         installEvent("Preparazione del comando Termux…")
         try {
-            progressServer?.close()
-            progressServer=TeslaProgress { line -> handler.post { installEvent(line) } }
-            val receiver=progressServer!!
+            val receiver=TeslaProgressRuntime.open(applicationContext,requestId,"install")
             TermuxBridge.execute(this,TermuxBridge.bootstrap(REPO_URL,
                 vault.read("soloist"),vault.read("client"),receiver.port,receiver.token),"install",requestId)
         }catch(e:Exception) {
@@ -968,23 +998,12 @@ class MainActivity: Activity() {
         status.text="Avvio dei servizi…"
         message.text="Invio il comando a Termux e verifico il backend HTTP."
         try {
-            progressServer?.close()
-            progressServer=TeslaProgress { line ->
-                handler.post {
-                    if(phase==BackendPhase.STARTING &&
-                        startupPrefs.getString("stage","")=="run") {
-                        startupPrefs.edit().putBoolean("run_ack",true).apply()
-                        message.text=line
-                    }
-                }
-            }
-            val receiver=progressServer!!
+            val receiver=TeslaProgressRuntime.open(applicationContext,requestId,"run")
             TermuxBridge.execute(this,TermuxBridge.launch(receiver.port,receiver.token),"run",requestId)
             val vpn=Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_START}
             startForegroundService(vpn)
         }catch(e:Exception){
-            progressServer?.close()
-            progressServer=null
+            TeslaProgressRuntime.close()
             clearStartupStage()
             startupPrefs.edit().remove("run_id").apply()
             serviceStartAt=0L
@@ -997,6 +1016,11 @@ class MainActivity: Activity() {
                 "Android o Termux ha rifiutato il comando di avvio.\\n\\nEccezione: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
+    private fun clearStopState() {
+        startupPrefs.edit().remove("stop_id").remove("stop_started_at").remove("stop_ack")
+            .remove("stop_detail").remove("expected_stop").apply()
+    }
+
     private fun stopTeslaudio() {
         if(phase!=BackendPhase.RUNNING)return
         lastError=null
@@ -1010,10 +1034,11 @@ class MainActivity: Activity() {
         message.text="Termino la sessione Debian di Teslaudio e verifico la chiusura del backend."
         try {
             val stopId=java.util.UUID.randomUUID().toString()
-            startupPrefs.edit().putString("stop_id",stopId).commit()
+            startupPrefs.edit().putString("stop_id",stopId).putLong("stop_started_at",stopStartedAt)
+                .putBoolean("stop_ack",false).remove("stop_detail").commit()
             TermuxBridge.execute(this,TermuxBridge.shutdown(),"stop",stopId)
         }catch(e:Exception) {
-            startupPrefs.edit().putBoolean("expected_stop",false).apply()
+            clearStopState()
             stopStartedAt=0L
             setPhase(if(running)BackendPhase.RUNNING else BackendPhase.STOPPED)
             showError("Arresto Termux non riuscito",
@@ -1027,7 +1052,7 @@ class MainActivity: Activity() {
             stopCommandDetail="Chiusura VPN: ${e.javaClass.simpleName}: ${e.message}"
         }
         startupQueued=false;pendingStartup=false
-        progressServer?.close();progressServer=null
+        TeslaProgressRuntime.close()
         progressSpinner.visibility=View.GONE
         serviceStartAt=0L
     }
@@ -1075,6 +1100,7 @@ class MainActivity: Activity() {
                     live
                 }catch(_:Exception){false}
                 handler.post {
+                    if(phase==BackendPhase.STOPPING || phase==BackendPhase.STARTING) return@post
                     if(healthy) {
                         setPhase(BackendPhase.RUNNING)
                         status.text="Teslaudio già in esecuzione"
@@ -1111,5 +1137,5 @@ class MainActivity: Activity() {
 
     override fun onResume() {super.onResume();refreshTermuxNavigation();handler.post(ticker)}
     override fun onPause() {handler.removeCallbacks(ticker);super.onPause()}
-    override fun onDestroy() {progressServer?.close();pool.shutdownNow();super.onDestroy()}
+    override fun onDestroy() {handler.removeCallbacksAndMessages(null);pool.shutdownNow();super.onDestroy()}
 }

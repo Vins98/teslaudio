@@ -54,3 +54,35 @@ class TeslaProgress(private val onLine:(String)->Unit): AutoCloseable {
         try{socket.close()}catch(_:Exception){}
     }
 }
+
+
+/** Process-owned receiver: never retains an Activity. */
+object TeslaProgressRuntime {
+    private var receiver:TeslaProgress?=null
+    private var owner=""
+    @Synchronized fun open(context:android.content.Context, requestId:String, stage:String):TeslaProgress {
+        close()
+        val app=context.applicationContext
+        val prefs=app.getSharedPreferences("startup_runtime",android.content.Context.MODE_PRIVATE)
+        owner=requestId
+        return TeslaProgress { line ->
+            synchronized(this) {
+                if(owner==requestId && prefs.getString("request_id","")==requestId &&
+                    prefs.getString("stage","")==stage) {
+                    if(stage=="run") prefs.edit().putBoolean("run_ack",true).apply()
+                    else append(app,line)
+                }
+            }
+        }.also { receiver=it }
+    }
+    @Synchronized fun append(context:android.content.Context,line:String) {
+        val prefs=context.applicationContext.getSharedPreferences("startup_runtime",android.content.Context.MODE_PRIVATE)
+        val lines=(prefs.getString("install_progress","").orEmpty().lines().filter{it.isNotBlank()}+line).takeLast(60)
+        prefs.edit().putString("install_progress",lines.joinToString("\n")).apply()
+    }
+    @Synchronized fun close() {
+        owner=""
+        receiver?.close()
+        receiver=null
+    }
+}
