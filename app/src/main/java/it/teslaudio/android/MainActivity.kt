@@ -54,7 +54,6 @@ class MainActivity: Activity() {
     private lateinit var progressSpinner:ProgressBar
     private lateinit var progressStage:TextView
     private lateinit var progressOutput:TextView
-    private var progressServer:TeslaProgress?=null
     private val progressLines=ArrayDeque<String>()
     private lateinit var networkLabel:TextView
     private lateinit var discoveryLabel:TextView
@@ -426,6 +425,7 @@ class MainActivity: Activity() {
         val maxAge=4*60*60*1000L
         if(started<=0L || age<0L || age>maxAge) {
             clearStartupStage()
+            TeslaProgressRuntime.close()
             return
         }
         startRequestId=startupPrefs.getString("request_id","").orEmpty()
@@ -516,10 +516,9 @@ class MainActivity: Activity() {
     }
 
     private fun installEvent(line:String) {
-        if(progressLines.size>=60)progressLines.removeFirst()
-        progressLines.addLast(line)
-        progressOutput.text=progressLines.joinToString("\n")
-        if(pendingStartup) startupPrefs.edit().putString("install_progress",progressOutput.text.toString()).apply()
+        TeslaProgressRuntime.append(applicationContext,line)
+        renderInstallProgress()
+
         progressStage.text=line
         if(pendingStartup) {
             status.text="Installazione in corso"
@@ -527,11 +526,21 @@ class MainActivity: Activity() {
         }
     }
 
+    private fun renderInstallProgress() {
+        val history=startupPrefs.getString("install_progress","").orEmpty()
+        if(history.isBlank())return
+        progressOutput.text=history
+        if(pendingStartup) {
+            val line=history.lineSequence().last()
+            progressStage.text=line
+            message.text=line
+        }
+    }
+
     private fun finishProgress(success:Boolean) {
         progressSpinner.visibility=View.GONE
         progressStage.text=if(success)"Installazione completata" else "Installazione interrotta"
-        progressServer?.close()
-        progressServer=null
+        TeslaProgressRuntime.close()
     }
 
     private fun showError(title:String,detail:String) {
@@ -666,8 +675,7 @@ class MainActivity: Activity() {
                 if(phase!=BackendPhase.STOPPING) {
                     startupQueued=false
                     serviceStartAt=0L
-                    progressServer?.close()
-                    progressServer=null
+                    TeslaProgressRuntime.close()
                     clearStartupStage()
                     setPhase(BackendPhase.STOPPED)
                     stopVpnAfterFailure()
@@ -701,6 +709,7 @@ class MainActivity: Activity() {
             if(record!=null) specific.edit().remove(activeId).apply()
         }
         if(pendingStartup && installStartAt>0L) {
+            renderInstallProgress()
             val elapsed=(System.currentTimeMillis()-installStartAt)/1000L
             val minutes=elapsed/60
             val seconds=elapsed%60
@@ -775,8 +784,7 @@ class MainActivity: Activity() {
                     lastError=null
                     if(startupQueued) {
                         clearStartupStage()
-                        progressServer?.close()
-                        progressServer=null
+                        TeslaProgressRuntime.close()
                     }
                     startupQueued=false
                     startupTimeoutShown=false
@@ -965,9 +973,7 @@ class MainActivity: Activity() {
         progressOutput.text=""
         installEvent("Preparazione del comando Termux…")
         try {
-            progressServer?.close()
-            progressServer=TeslaProgress { line -> handler.post { installEvent(line) } }
-            val receiver=progressServer!!
+            val receiver=TeslaProgressRuntime.open(applicationContext,requestId,"install")
             TermuxBridge.execute(this,TermuxBridge.bootstrap(REPO_URL,
                 vault.read("soloist"),vault.read("client"),receiver.port,receiver.token),"install",requestId)
         }catch(e:Exception) {
@@ -992,23 +998,12 @@ class MainActivity: Activity() {
         status.text="Avvio dei servizi…"
         message.text="Invio il comando a Termux e verifico il backend HTTP."
         try {
-            progressServer?.close()
-            progressServer=TeslaProgress { line ->
-                handler.post {
-                    if(phase==BackendPhase.STARTING &&
-                        startupPrefs.getString("stage","")=="run") {
-                        startupPrefs.edit().putBoolean("run_ack",true).apply()
-                        message.text=line
-                    }
-                }
-            }
-            val receiver=progressServer!!
+            val receiver=TeslaProgressRuntime.open(applicationContext,requestId,"run")
             TermuxBridge.execute(this,TermuxBridge.launch(receiver.port,receiver.token),"run",requestId)
             val vpn=Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_START}
             startForegroundService(vpn)
         }catch(e:Exception){
-            progressServer?.close()
-            progressServer=null
+            TeslaProgressRuntime.close()
             clearStartupStage()
             startupPrefs.edit().remove("run_id").apply()
             serviceStartAt=0L
@@ -1057,7 +1052,7 @@ class MainActivity: Activity() {
             stopCommandDetail="Chiusura VPN: ${e.javaClass.simpleName}: ${e.message}"
         }
         startupQueued=false;pendingStartup=false
-        progressServer?.close();progressServer=null
+        TeslaProgressRuntime.close()
         progressSpinner.visibility=View.GONE
         serviceStartAt=0L
     }
@@ -1142,5 +1137,5 @@ class MainActivity: Activity() {
 
     override fun onResume() {super.onResume();refreshTermuxNavigation();handler.post(ticker)}
     override fun onPause() {handler.removeCallbacks(ticker);super.onPause()}
-    override fun onDestroy() {progressServer?.close();pool.shutdownNow();super.onDestroy()}
+    override fun onDestroy() {handler.removeCallbacksAndMessages(null);pool.shutdownNow();super.onDestroy()}
 }
