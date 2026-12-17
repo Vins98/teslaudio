@@ -294,6 +294,15 @@ class MainActivity: Activity() {
         gap(control,12)
         val address=label("TESLA · http://6.6.6.6:8080",15f,Color.WHITE,true)
         control.addView(address)
+        control.addView(label("Alias sperimentale · http://teslaudio.local",13f,muted))
+        control.addView(label("Se non funziona, prova http://teslaudio.local:8080 oppure l'indirizzo IP.",12f,muted))
+        val copyAlias=button("Copia alias sperimentale")
+        control.addView(copyAlias)
+        copyAlias.setOnClickListener {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(
+                android.content.ClipData.newPlainText("Teslaudio", "http://teslaudio.local"))
+            toast("Alias copiato")
+        }
         val copy=button("Copia indirizzo")
         control.addView(copy)
         copy.setOnClickListener{
