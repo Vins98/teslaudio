@@ -263,7 +263,7 @@ class MainActivity: Activity() {
         gap(repositoryInfo,9)
         repositoryInfo.addView(label("Repository ufficiale · Vins98/teslaudio",14f,Color.WHITE,true))
         gap(repositoryInfo,5)
-        repositoryInfo.addView(label("Teslaudio riutilizza l'installazione esistente ad ogni avvio. Per reinstallare le dipendenze o aggiornare il codice da GitHub usa Ripara installazione.",12f,muted))
+        repositoryInfo.addView(label("Teslaudio verifica automaticamente gli aggiornamenti del backend e del frontend ad ogni avvio. Se GitHub non è disponibile, usa la versione locale. Ripara installazione resta disponibile per interventi manuali.",12f,muted))
         gap(repositoryInfo,12)
         val repairButton=button("Ripara / aggiorna installazione")
         repositoryInfo.addView(repairButton)
@@ -814,6 +814,9 @@ class MainActivity: Activity() {
                     // Use the ordinary verified shutdown path before permitting another start.
                     setPhase(BackendPhase.RUNNING)
                     stopTeslaudio()
+                } else if(phase==BackendPhase.STARTING && startupQueued) {
+                    val latest=startupPrefs.getString("run_progress","").orEmpty()
+                    if(latest.isNotBlank())message.text=latest
                 } else if(phase==BackendPhase.RUNNING && !healthy && consecutiveHealthFailures>=3) {
                     setPhase(BackendPhase.STOPPED)
                     stopVpnAfterFailure()
@@ -935,7 +938,7 @@ class MainActivity: Activity() {
     }
 
     private fun launchConfiguredOrInstall() {
-        // Fast path: no pkg, apt, git pull or pip during normal use.
+        // Normal startup checks GitHub with a bounded timeout; no APT or full reinstall.
         if(prefs.getBoolean("installed",false)) startServices()
         else beginInstall()
     }
@@ -993,15 +996,15 @@ class MainActivity: Activity() {
         val requestId=java.util.UUID.randomUUID().toString()
         saveStartupStage("run",requestId,serviceStartAt)
         startupPrefs.edit().putString("run_id",requestId)
-            .putBoolean("expected_stop",false).putBoolean("run_ack",false).commit()
+            .putBoolean("expected_stop",false).putBoolean("run_ack",false).remove("run_progress").commit()
         startupQueued=true
         startupTimeoutShown=false
         setPhase(BackendPhase.STARTING)
         status.text="Avvio dei servizi…"
-        message.text="Invio il comando a Termux e verifico il backend HTTP."
+        message.text="Verifico gli aggiornamenti e avvio il backend."
         try {
             val receiver=TeslaProgressRuntime.open(applicationContext,requestId,"run")
-            TermuxBridge.execute(this,TermuxBridge.launch(receiver.port,receiver.token),"run",requestId)
+            TermuxBridge.execute(this,TermuxBridge.launch(this,receiver.port,receiver.token),"run",requestId)
             val vpn=Intent(this,TeslaVpnService::class.java).apply{action=TeslaVpnService.ACTION_START}
             startForegroundService(vpn)
         }catch(e:Exception){
