@@ -103,7 +103,7 @@ done
 [[ "$(git rev-parse HEAD)" == "$old" ]] || skip 'Repository modificato durante la verifica; avvio locale.'
 dirty="$(git status --porcelain --untracked-files=no)" || skip 'Verifica repository fallita; avvio locale.'
 [[ -z "$dirty" ]] || skip 'Modifiche locali presenti; aggiornamento saltato.'
-if ! git -c core.hooksPath=/dev/null merge --ff-only --no-edit "$candidate"; then
+if ! git -c core.hooksPath=/dev/null merge --ff-only --no-edit --no-overwrite-ignore "$candidate"; then
     skip 'Applicazione aggiornamento non riuscita; avvio locale.'
 fi
 printf '%s\n' "$candidate" > "$cache/installed_revision" || true
