@@ -116,3 +116,15 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid
   .brand-mark { width:29px; height:29px; }
   .brand-wordmark {font-size:16px;}
 }
+
+/* RC4 player options */
+.player-options{display:flex;align-items:center;justify-content:center;gap:clamp(16px,4vw,36px)}
+.option-btn{position:relative;display:grid;place-items:center;flex:0 0 42px;width:42px;height:42px;border:0;border-radius:50%;background:transparent;color:#aeb6c3;touch-action:manipulation}
+.option-btn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.option-btn[aria-pressed=true]{color:#1ed760}
+.option-btn.liked svg{fill:currentColor}
+.option-btn:hover:not(:disabled){background:#303641}
+#repeat-one{position:absolute;top:15px;left:18px;font-size:10px;font-weight:800;line-height:1;background:#151820}
+.options-status{font-size:11px;color:#aeb6c3;margin:0;text-align:center;overflow-wrap:anywhere;max-height:2.8em;overflow:auto}
+.options-status:empty{display:none}
+@media(min-width:760px) and (max-height:700px){.option-btn{width:34px;height:34px;flex-basis:34px}.option-btn svg{width:21px;height:21px}#repeat-one{top:12px;left:14px}}
