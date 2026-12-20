@@ -45,7 +45,7 @@ printf 'def broken(:\n' > "$remote/server/backend/main.py"
 commit_remote invalid
 run_update
 [[ "$(headrev)" == "$good" ]]
-printf 'def make_app(): return object()\n' > "$remote/server/backend/main.py"
+printf '# fixed backend\ndef make_app(): return object()\n' > "$remote/server/backend/main.py"
 commit_remote fixed
 printf '# local edit\n' >> "$localrepo/server/backend/main.py"
 run_update
