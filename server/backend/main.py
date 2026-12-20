@@ -190,7 +190,13 @@ class Runtime:
         else:
             raise self.pulse_failure(f'PulseAudio did not become ready ({last_error})')
         log.info('PulseAudio ready; sink=soloist')
-        await self.launch_soloist()
+        try:
+            await self.launch_soloist()
+        except OSError:
+            if not self.soloist_trial or not await self.soloist_update.rollback():
+                raise
+            self.soloist_trial = False
+            await self.launch_soloist()
         self.http = ClientSession(timeout=ClientTimeout(total=None))
         self.spotify_web = SpotifyWeb(self.http, PORT)
         self.ws_task = asyncio.create_task(self.ws_loop())
@@ -209,6 +215,7 @@ class Runtime:
         self.log_tasks.append(asyncio.create_task(self.read_soloist_log(self.soloist.stdout, 'stdout')))
         self.log_tasks.append(asyncio.create_task(self.read_soloist_log(self.soloist.stderr, 'stderr')))
         log.info('Started Soloist (pid=%s) with local WS', self.soloist.pid)
+
     async def replace_soloist(self, rollback=False):
         self.switching_soloist = True
         try:
@@ -236,7 +243,13 @@ class Runtime:
                     await self.soloist.wait()
             await asyncio.gather(*self.log_tasks, return_exceptions=True)
             self.log_tasks.clear()
-            await self.launch_soloist()
+            try:
+                await self.launch_soloist()
+            except OSError:
+                if not self.soloist_trial or not await self.soloist_update.rollback():
+                    raise
+                self.soloist_trial = False
+                await self.launch_soloist()
             self.ws_task = asyncio.create_task(self.ws_loop())
             self.zeroconf_probe_task = asyncio.create_task(self.discover_zeroconf())
         finally:
@@ -251,7 +264,7 @@ class Runtime:
                 if self.soloist_trial and dead and self.soloist.returncode not in (0, 10):
                     self.soloist_trial = False
                     await self.replace_soloist(rollback=True)
-                if self.soloist_trial and not dead and (
+                if self.soloist_trial and not dead and self.state.get('connected') and (
                         self.state.get('status') == 'playing' or time.monotonic() - self.soloist_started_at >= 300):
                     self.soloist_trial = False
                 await updater.check(self.http)
@@ -443,7 +456,8 @@ class Runtime:
             if type(event.get('is_active')) is bool:
                 self.device_state_known = True
             self.state['logged_in'] = bool(event.get('logged_in'))
-            self.state['is_active'] = bool(event.get('is_active'))
+            if type(event.get('is_active')) is bool:
+                self.state['is_active'] = event['is_active']
             if not self.state['logged_in']:
                 self.state['options'] = {}
                 self.state['item'] = None
