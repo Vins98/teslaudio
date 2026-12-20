@@ -1,6 +1,8 @@
 """Teslaudio v0.8.3: WAV transport with explicit-only sync resets."""
 import asyncio
 import contextlib
+import fcntl
+import tempfile
 import json
 import logging
 import os
@@ -42,9 +44,9 @@ def wav_header(nbytes):
 class Runtime:
     def __init__(self):
         self.env = os.environ.copy()
-        self.env.pop('PULSE_SERVER', None)
-        self.env['XDG_RUNTIME_DIR'] = RUNTIME_DIR
-        self.env['PULSE_RUNTIME_PATH'] = str(Path(RUNTIME_DIR) / 'pulse')
+        self.runtime_path = None
+        self.pulse_log = []
+        self.pulse_log_tasks = []
         self.pulse = None
         self.soloist = None
         self.soloist_log = []
@@ -96,6 +98,22 @@ class Runtime:
             else:
                 log.info('Soloist %s: %s', channel, line)
 
+    async def read_pulse_log(self, stream, channel):
+        while True:
+            data = await stream.readline()
+            if not data:
+                break
+            line = data.decode('utf-8', errors='replace').strip()
+            if SOLOIST_KEY:
+                line = line.replace(SOLOIST_KEY, '[REDACTED]')
+            if line:
+                self.pulse_log.append(f'{channel}: {line[:600]}')
+                self.pulse_log = self.pulse_log[-60:]
+                log.info('PulseAudio %s: %s', channel, line[:600])
+
+    def pulse_failure(self, message):
+        return RuntimeError(f'{message}: ' + (' | '.join(self.pulse_log[-8:]) or 'No PulseAudio output'))
+
     def soloist_diagnostic(self):
         if self.soloist is not None and self.soloist.returncode is not None:
             code = self.soloist.returncode
@@ -117,29 +135,46 @@ class Runtime:
         return stdout.decode(errors='replace')
 
     async def start(self):
-        Path(RUNTIME_DIR).mkdir(parents=True, exist_ok=True)
-        os.chmod(RUNTIME_DIR, 0o700)
         if not SOLOIST_KEY:
             raise RuntimeError('SOLOIST_API_KEY missing; export your own key before starting')
         binary = shutil.which(SOLOIST_BINARY) if '/' not in SOLOIST_BINARY else SOLOIST_BINARY
         if not binary or not Path(binary).is_file():
             raise RuntimeError(f'Soloist not found: {SOLOIST_BINARY}. Set SOLOIST_BINARY.')
+        # A previous SIGKILL can leave a stale PID and socket. Never reuse them.
+        base = Path(RUNTIME_DIR)
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.runtime_path = Path(tempfile.mkdtemp(prefix='td-', dir=base))
+        pulse_path = self.runtime_path / 'pulse'
+        pulse_path.mkdir(mode=0o700)
+        socket_path = pulse_path / 'native'
+        self.env['XDG_RUNTIME_DIR'] = str(self.runtime_path)
+        self.env['PULSE_RUNTIME_PATH'] = str(pulse_path)
+        self.env['PULSE_SERVER'] = f'unix:{socket_path}'
         # --daemonize=no keeps PulseAudio owned by this Python process.
         self.pulse = await self.run_process(
-            'pulseaudio', '-n', '--daemonize=no', '--exit-idle-time=-1',
-            '--disable-shm=yes', '-L', 'module-native-protocol-unix',
-            '-L', 'module-null-sink sink_name=soloist rate=44100 channels=2')
+            'pulseaudio', '-n', '--daemonize=no', '--use-pid-file=no',
+            '--exit-idle-time=-1', '--disable-shm=yes', '--log-target=stderr',
+            '-L', f'module-native-protocol-unix socket={socket_path}',
+            '-L', 'module-null-sink sink_name=soloist rate=44100 channels=2',
+            capture=True)
+        self.pulse_log_tasks = [
+            asyncio.create_task(self.read_pulse_log(self.pulse.stdout, 'stdout')),
+            asyncio.create_task(self.read_pulse_log(self.pulse.stderr, 'stderr')),
+        ]
+        last_error = ''
         for _ in range(40):
             if self.pulse.returncode is not None:
-                raise RuntimeError(f'PulseAudio exited: {self.pulse.returncode}')
+                await asyncio.gather(*self.pulse_log_tasks, return_exceptions=True)
+                raise self.pulse_failure(f'PulseAudio exited: {self.pulse.returncode}')
             try:
                 await self.command('pactl', 'info', timeout=2)
                 await self.command('pactl', 'set-default-sink', 'soloist', timeout=2)
                 break
-            except Exception:
+            except Exception as exc:
+                last_error = str(exc)
                 await asyncio.sleep(.25)
         else:
-            raise RuntimeError('PulseAudio did not become ready; check running instances')
+            raise self.pulse_failure(f'PulseAudio did not become ready ({last_error})')
         log.info('PulseAudio ready; sink=soloist')
         self.soloist = await self.run_process(
             binary, '--device-name', SOLOIST_NAME, '--api-key', SOLOIST_KEY,
@@ -280,12 +315,20 @@ class Runtime:
                 await self.ws_task
         for proc in (self.soloist, self.pulse):
             if proc and proc.returncode is None:
-                proc.terminate()
+                with contextlib.suppress(ProcessLookupError):
+                    proc.terminate()
                 try:
                     await asyncio.wait_for(proc.wait(), 3)
                 except asyncio.TimeoutError:
-                    proc.kill()
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
                     await proc.wait()
+        if self.pulse_log_tasks:
+            await asyncio.gather(*self.pulse_log_tasks, return_exceptions=True)
+            self.pulse_log_tasks.clear()
+        if self.runtime_path is not None:
+            shutil.rmtree(self.runtime_path, ignore_errors=True)
+            self.runtime_path = None
         if self.log_tasks:
             await asyncio.gather(*self.log_tasks, return_exceptions=True)
             self.log_tasks.clear()
@@ -421,7 +464,14 @@ class Runtime:
 async def startup(app):
     runtime = Runtime()
     app['runtime'] = runtime
-    await runtime.start()
+    try:
+        await runtime.start()
+    except BaseException:
+        try:
+            await runtime.stop()
+        except Exception:
+            log.exception('Cleanup after failed startup')
+        raise
 
 
 async def cleanup(app):
@@ -465,6 +515,9 @@ async def diagnostics(request):
         raise web.HTTPForbidden(text='Diagnostica disponibile solo da localhost')
     rt = request.app['runtime']
     return web.json_response({
+        'pulse_pid': rt.pulse.pid if rt.pulse else None,
+        'pulse_returncode': rt.pulse.returncode if rt.pulse else None,
+        'pulse_logs': rt.pulse_log[-60:],
         'soloist_connected': rt.state['connected'],
         'soloist_pid': rt.soloist.pid if rt.soloist else None,
         'soloist_returncode': rt.soloist.returncode if rt.soloist else None,
@@ -796,5 +849,22 @@ def make_app():
     return app
 
 
+def main():
+    # Keep a stable advisory lock across runs. Kernel releases it even on SIGKILL.
+    cache = Path.home() / '.cache' / 'teslaudio'
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    pidfile = cache / 'server.pid'
+    with (cache / 'server.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('Teslaudio backend already running; stop the existing instance first')
+        pidfile.write_text(str(os.getpid()) + '\n')
+        try:
+            web.run_app(make_app(), host=HOST, port=PORT, access_log=None)
+        finally:
+            pidfile.unlink(missing_ok=True)
+
+
 if __name__ == '__main__':
-    web.run_app(make_app(), host=HOST, port=PORT, access_log=None)
+    main()
