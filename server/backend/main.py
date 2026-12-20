@@ -68,7 +68,7 @@ class Runtime:
         self.wav_pause_task = None
         self.state = {'connected': False, 'logged_in': False, 'status': 'idle',
                       'item': None, 'position': None, 'volume': None,
-                      'available_actions': {}, 'is_active': False}
+                      'available_actions': {}, 'options': {}, 'is_active': False}
 
     async def run_process(self, *cmd, capture=False):
         return await asyncio.create_subprocess_exec(
@@ -178,6 +178,7 @@ class Runtime:
         log.info('PulseAudio ready; sink=soloist')
         self.soloist = await self.run_process(
             binary, '--device-name', SOLOIST_NAME, '--api-key', SOLOIST_KEY,
+            '--initial-volume', '100',
             '--ws', f'127.0.0.1:{SOLOIST_WS_PORT}', capture=True)
         self.soloist_started_at = time.monotonic()
         self.soloist_error = 'In attesa della connessione WebSocket a Soloist'
@@ -360,10 +361,15 @@ class Runtime:
         if kind == 'auth_state':
             self.state['logged_in'] = bool(event.get('logged_in'))
             self.state['is_active'] = bool(event.get('is_active'))
+            if not self.state['logged_in']:
+                self.state['options'] = {}
+                self.state['item'] = None
         elif kind == 'playback_state':
-            for key in ('status', 'item', 'position', 'volume', 'is_active', 'available_actions'):
+            for key in ('status', 'item', 'position', 'volume', 'is_active', 'available_actions', 'options'):
                 if key in event:
                     self.state[key] = event[key]
+        elif kind == 'options_changed':
+            self.state['options'] = event.get('options') or {}
         elif kind == 'track_changed':
             self.state['item'] = event.get('item')
             self.state['position'] = None
@@ -414,6 +420,7 @@ class Runtime:
                 self.publish({'type': 'queue', 'queue': self.queue.copy()})
                 self.ws = None
                 self.state['connected'] = False
+                self.state['options'] = {}
                 self.publish({'type': 'state', 'state': self.state.copy()})
             await asyncio.sleep(2)
 
@@ -434,7 +441,7 @@ class Runtime:
     async def control(self, name, data):
         if not self.ws or self.ws.closed:
             raise web.HTTPServiceUnavailable(text='Soloist WebSocket unavailable')
-        commands = {'play', 'pause', 'skip_next', 'skip_prev', 'seek', 'set_volume', 'activate', 'add_to_queue'}
+        commands = {'play', 'pause', 'skip_next', 'skip_prev', 'seek', 'set_volume', 'activate', 'add_to_queue', 'set_shuffle', 'set_repeat_context', 'set_repeat_track'}
         if name not in commands:
             raise web.HTTPBadRequest(text='Unsupported command')
         payload = {'type': 'command', 'command': name}
@@ -452,7 +459,13 @@ class Runtime:
             volume = data.get('volume')
             if type(volume) not in (int, float) or not 0 <= volume <= 100:
                 raise web.HTTPBadRequest(text='Invalid volume')
-            payload['volume'] = int(volume)
+            if volume != 100:
+                raise web.HTTPBadRequest(text='Teslaudio volume is fixed at 100%')
+            payload['volume'] = 100
+        if name in ('set_shuffle', 'set_repeat_context', 'set_repeat_track'):
+            if type(data.get('enabled')) is not bool:
+                raise web.HTTPBadRequest(text='Invalid enabled flag')
+            payload['enabled'] = data['enabled']
         if name == 'add_to_queue':
             uri = data.get('uri')
             if not isinstance(uri, str) or not __import__('re').fullmatch(r'spotify:track:[A-Za-z0-9]{22}', uri):
@@ -809,6 +822,29 @@ async def spotify_search(request):
     return web.json_response(await web_api(request).search(query, kind, parse_offset(request)),
                              headers={'Cache-Control':'no-store'})
 
+async def spotify_like(request):
+    uri = request.query.get('uri', '')
+    api = web_api(request)
+    if request.method == 'GET':
+        saved = await api.track_saved(uri)
+    else:
+        origin = request.headers.get('Origin')
+        if origin and origin != f'{request.scheme}://{request.host}':
+            raise web.HTTPForbidden(text='Cross-origin request vietata')
+        if request.content_type != 'application/json':
+            raise web.HTTPBadRequest(text='Expected JSON')
+        try:
+            data = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text='Invalid JSON')
+        if not isinstance(data, dict) or type(data.get('saved')) is not bool:
+            raise web.HTTPBadRequest(text='Invalid saved flag')
+        await api.set_track_saved(uri, data['saved'])
+        saved = await api.track_saved(uri)
+    return web.json_response({'uri': uri, 'saved': saved},
+                             headers={'Cache-Control': 'no-store'})
+
+
 async def spotify_playlist_items(request):
     return web.json_response(await web_api(request).playlist_items(
         request.match_info['playlist_id'], parse_offset(request)),
@@ -835,6 +871,8 @@ def make_app():
     app.router.add_get('/api/spotify/tracks', spotify_tracks)
     app.router.add_get('/api/spotify/albums', spotify_albums)
     app.router.add_get('/api/spotify/search', spotify_search)
+    app.router.add_get('/api/spotify/like', spotify_like)
+    app.router.add_put('/api/spotify/like', spotify_like)
     app.router.add_get('/api/spotify/playlists/{playlist_id}/items', spotify_playlist_items)
     app.router.add_get('/api/spotify/albums/{album_id}/tracks', spotify_album_tracks)
     app.router.add_get('/auth/spotify/start', spotify_login)
