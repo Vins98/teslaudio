@@ -994,3 +994,30 @@ async function autoConnectWav() {
   await start({automatic: true});
 }
 void autoConnectWav();
+
+ // Independent of the audio session; never reload or pause WAV for an update.
+ async function refreshSoloistUpdate() {
+   try {
+     const response = await fetch('/health', {cache:'no-store'});
+     if (!response.ok) return;
+     const update = (await response.json()).soloist_update;
+     if (!update) return;
+     const banner = document.querySelector('#soloist-update-banner');
+     const details = document.querySelector('#soloist-update-details');
+     const message = update.error ? update.error :
+       update.expired ? 'Build Soloist scaduta: in attesa di aggiornamento' :
+       update.staged ? 'Aggiornamento Soloist pronto · applicazione a player inattivo o al riavvio' :
+       update.checking ? 'Verifica aggiornamenti Soloist…' :
+       update.days_remaining !== null && update.days_remaining <= 30 ? 'Soloist: '+update.days_remaining+' giorni alla scadenza' : '';
+     banner.textContent = message;
+     banner.hidden = !message;
+     details.textContent = [
+       'Build: '+(update.build_date || 'non rilevata'),
+       'Scadenza: '+(update.expires_at || 'non rilevata'),
+       'Ultima verifica: '+(update.last_check ? new Date(update.last_check*1000).toLocaleString() : 'non ancora effettuata'),
+       message || 'Nessun aggiornamento richiesto'
+     ].join(' · ');
+   } catch (_) { /* Offline UI remains usable. */ }
+ }
+ void refreshSoloistUpdate();
+ setInterval(refreshSoloistUpdate, 15000);

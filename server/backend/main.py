@@ -14,6 +14,7 @@ from pathlib import Path
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from spotify_web import SpotifyWeb, is_loopback
+from soloist_update import SoloistUpdate, safe_inactive
 
 BASE = Path(__file__).resolve().parent.parent
 WEB = BASE / 'frontend'
@@ -55,6 +56,12 @@ class Runtime:
         self.soloist_log = []
         self.soloist_error = "In attesa di Soloist"
         self.soloist_started_at = None
+        self.soloist_update = None
+        self.soloist_update_task = None
+        self.soloist_binary = None
+        self.device_state_known = False
+        self.switching_soloist = False
+        self.soloist_trial = False
         self.zeroconf_port = None
         self.zeroconf_probe_task = None
         self.log_tasks = []
@@ -143,6 +150,10 @@ class Runtime:
         binary = shutil.which(SOLOIST_BINARY) if '/' not in SOLOIST_BINARY else SOLOIST_BINARY
         if not binary or not Path(binary).is_file():
             raise RuntimeError(f'Soloist not found: {SOLOIST_BINARY}. Set SOLOIST_BINARY.')
+        self.soloist_binary = binary
+        self.soloist_update = SoloistUpdate(binary)
+        await self.soloist_update.inspect()
+        self.soloist_trial = self.soloist_update.apply()
         # A previous SIGKILL can leave a stale PID and socket. Never reuse them.
         base = Path(RUNTIME_DIR)
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -179,8 +190,24 @@ class Runtime:
         else:
             raise self.pulse_failure(f'PulseAudio did not become ready ({last_error})')
         log.info('PulseAudio ready; sink=soloist')
+        try:
+            await self.launch_soloist()
+        except OSError:
+            if not self.soloist_trial or not await self.soloist_update.rollback():
+                raise
+            self.soloist_trial = False
+            await self.launch_soloist()
+        self.http = ClientSession(timeout=ClientTimeout(total=None))
+        self.spotify_web = SpotifyWeb(self.http, PORT)
+        self.ws_task = asyncio.create_task(self.ws_loop())
+        self.queue_refresh_task = asyncio.create_task(self.queue_refresh_loop())
+        self.zeroconf_probe_task = asyncio.create_task(self.discover_zeroconf())
+        self.soloist_update_task = asyncio.create_task(self.maintain_soloist())
+
+    async def launch_soloist(self):
+        self.device_state_known = False
         self.soloist = await self.run_process(
-            binary, '--device-name', SOLOIST_NAME, '--api-key', SOLOIST_KEY,
+            self.soloist_binary, '--device-name', SOLOIST_NAME, '--api-key', SOLOIST_KEY,
             '--initial-volume', '100',
             '--ws', f'127.0.0.1:{SOLOIST_WS_PORT}', capture=True)
         self.soloist_started_at = time.monotonic()
@@ -188,11 +215,72 @@ class Runtime:
         self.log_tasks.append(asyncio.create_task(self.read_soloist_log(self.soloist.stdout, 'stdout')))
         self.log_tasks.append(asyncio.create_task(self.read_soloist_log(self.soloist.stderr, 'stderr')))
         log.info('Started Soloist (pid=%s) with local WS', self.soloist.pid)
-        self.http = ClientSession(timeout=ClientTimeout(total=None))
-        self.spotify_web = SpotifyWeb(self.http, PORT)
-        self.ws_task = asyncio.create_task(self.ws_loop())
-        self.queue_refresh_task = asyncio.create_task(self.queue_refresh_loop())
-        self.zeroconf_probe_task = asyncio.create_task(self.discover_zeroconf())
+
+    async def replace_soloist(self, rollback=False):
+        self.switching_soloist = True
+        try:
+            # Do not stop a healthy player unless the replacement was committed.
+            if not (await self.soloist_update.rollback() if rollback else self.soloist_update.apply()):
+                return
+            self.soloist_trial = not rollback
+            for task in (self.ws_task, self.zeroconf_probe_task):
+                if task:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            self.ws = None
+            self.zeroconf_port = None
+            self.state.update(connected=False, logged_in=False, is_active=False, status='idle',
+                              item=None, position=None, options={}, available_actions={})
+            self.publish({'type':'state', 'state':self.state.copy()})
+            if self.soloist and self.soloist.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    self.soloist.terminate()
+                try:
+                    await asyncio.wait_for(self.soloist.wait(), 3)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        self.soloist.kill()
+                    await self.soloist.wait()
+            await asyncio.gather(*self.log_tasks, return_exceptions=True)
+            self.log_tasks.clear()
+            try:
+                await self.launch_soloist()
+            except OSError:
+                if not self.soloist_trial or not await self.soloist_update.rollback():
+                    raise
+                self.soloist_trial = False
+                await self.launch_soloist()
+            self.ws_task = asyncio.create_task(self.ws_loop())
+            self.zeroconf_probe_task = asyncio.create_task(self.discover_zeroconf())
+        finally:
+            self.switching_soloist = False
+
+    async def maintain_soloist(self):
+        inactive_since = None
+        updater = self.soloist_update
+        while True:
+            try:
+                dead = self.soloist is not None and self.soloist.returncode is not None
+                if self.soloist_trial and dead and self.soloist.returncode not in (0, 10):
+                    self.soloist_trial = False
+                    await self.replace_soloist(rollback=True)
+                if self.soloist_trial and not dead and self.state.get('connected') and (
+                        self.state.get('status') == 'playing' or time.monotonic() - self.soloist_started_at >= 300):
+                    self.soloist_trial = False
+                await updater.check(self.http)
+                dead = self.soloist is not None and self.soloist.returncode is not None
+                if safe_inactive(self.state, self.device_state_known, self.wav_sessions):
+                    inactive_since = inactive_since or time.monotonic()
+                else:
+                    inactive_since = None
+                if updater.staged and (dead or (inactive_since is not None and time.monotonic() - inactive_since >= 60)):
+                    await self.replace_soloist()
+                    inactive_since = None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception('Soloist update maintenance failed')
+            await asyncio.sleep(15)
 
     async def probe_zeroconf_port(self, port, semaphore):
         async with semaphore:
@@ -300,6 +388,9 @@ class Runtime:
                 self.wav_pause_task = None
 
     async def stop(self):
+        if self.soloist_update_task:
+            self.soloist_update_task.cancel()
+            await asyncio.gather(self.soloist_update_task, return_exceptions=True)
         if self.wav_pause_task:
             self.wav_pause_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -362,12 +453,17 @@ class Runtime:
             self.publish({'type': 'queue', 'queue': self.queue.copy()})
             return
         if kind == 'auth_state':
+            if type(event.get('is_active')) is bool:
+                self.device_state_known = True
             self.state['logged_in'] = bool(event.get('logged_in'))
-            self.state['is_active'] = bool(event.get('is_active'))
+            if type(event.get('is_active')) is bool:
+                self.state['is_active'] = event['is_active']
             if not self.state['logged_in']:
                 self.state['options'] = {}
                 self.state['item'] = None
         elif kind == 'playback_state':
+            if type(event.get('is_active')) is bool:
+                self.device_state_known = True
             for key in ('status', 'item', 'position', 'volume', 'is_active', 'available_actions', 'options'):
                 if key in event:
                     self.state[key] = event[key]
@@ -383,6 +479,8 @@ class Runtime:
         elif kind == 'volume_changed':
             self.state['volume'] = event.get('volume')
         elif kind == 'device_changed':
+            if type(event.get('is_active')) is bool:
+                self.device_state_known = True
             self.state['is_active'] = bool(event.get('is_active'))
         else:
             return
@@ -422,6 +520,7 @@ class Runtime:
                 self.queue = {'previous': [], 'upcoming': [], 'updated_at': None}
                 self.publish({'type': 'queue', 'queue': self.queue.copy()})
                 self.ws = None
+                self.device_state_known = False
                 self.state['connected'] = False
                 self.state['options'] = {}
                 self.publish({'type': 'state', 'state': self.state.copy()})
@@ -442,6 +541,8 @@ class Runtime:
         await self.ws.send_json({'type': 'command', 'command': 'get_queue', 'limit': 0})
 
     async def control(self, name, data):
+        if self.switching_soloist:
+            raise web.HTTPServiceUnavailable(text='Aggiornamento Soloist in corso, riprova tra poco')
         if not self.ws or self.ws.closed:
             raise web.HTTPServiceUnavailable(text='Soloist WebSocket unavailable')
         commands = {'play', 'pause', 'skip_next', 'skip_prev', 'seek', 'set_volume', 'activate', 'add_to_queue', 'set_shuffle', 'set_repeat_context', 'set_repeat_track'}
@@ -509,7 +610,8 @@ async def health(request):
     rt = request.app['runtime']
     return web.json_response({'version': '0.8.2', 'revision': REVISION, 'soloist_ws': rt.state['connected'],
                               'status': rt.state['status'], 'soloist_error': None if rt.state['connected'] else rt.soloist_diagnostic(),
-                              'audio': 'wav_live_6h', 'wav_clients': len(rt.wav_sessions)})
+                              'audio': 'wav_live_6h', 'wav_clients': len(rt.wav_sessions),
+                              'soloist_update': rt.soloist_update.status() if rt.soloist_update else None})
 
 
 async def zeroconf_info(request):
@@ -540,6 +642,7 @@ async def diagnostics(request):
         'soloist_error': rt.soloist_diagnostic() if not rt.state['connected'] else None,
         'soloist_logs': rt.soloist_log[-60:],
         'soloist_ws_port': SOLOIST_WS_PORT,
+        'soloist_update': rt.soloist_update.status() if rt.soloist_update else None,
     }, headers={'Cache-Control': 'no-store'})
 
 

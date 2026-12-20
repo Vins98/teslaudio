@@ -15,6 +15,7 @@
   <main class="app-shell">
     <section class="player-panel" aria-label="Player Spotify">
       <header class="brand"><img class="brand-mark" src="/static/icons/teslaudio-icon-512.png" alt="" width="42" height="42"><span class="brand-wordmark">Tesl<span>audio</span></span><span class="version">v1.0 RC4</span></header>
+      <div id="soloist-update-banner" class="soloist-update-banner" role="status" hidden></div>
       <div class="player-center">
         <img class="cover" id="cover" src="/static/artwork.png" alt="Copertina del brano">
         <div class="track-info"><h1 id="title">Spotify Live</h1><p class="sub" id="artist">Teslaudio · Soloist</p></div>
@@ -44,7 +45,7 @@
         <p id="options-status" class="options-status" role="status"></p>
         <div class="player-footer"><span id="status" role="status"><span class="connect-spinner" aria-hidden="true"></span><span id="status-text">Connessione WAV automatica…</span></span><button id="disconnect" class="disconnect-btn" type="button" title="Disconnette WAV e mette Spotify in pausa" aria-label="Disconnetti audio e metti Spotify in pausa" hidden>Disconnetti</button></div>
       </div>
-      <details class="debug-panel"><summary>Diagnostica</summary><p><a href="/debug/audio" target="_blank" rel="noopener">Test sorgente audio (JSON)</a></p><pre id="diagnostics"></pre></details>
+      <details class="debug-panel"><summary>Impostazioni e diagnostica</summary><p id="soloist-update-details">Stato aggiornamenti Soloist in attesa…</p><p><a href="/debug/audio" target="_blank" rel="noopener">Test sorgente audio (JSON)</a></p><pre id="diagnostics"></pre></details>
     </section>
     <section class="content-panel" aria-label="Esplora Spotify">
       <nav class="content-tabs" aria-label="Sezioni Teslaudio" role="tablist">

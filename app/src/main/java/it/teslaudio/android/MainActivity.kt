@@ -49,6 +49,7 @@ class MainActivity: Activity() {
     private lateinit var message:TextView
     private lateinit var start:Button
     private lateinit var stop:Button
+    private lateinit var soloistUpdateLabel:TextView
     private lateinit var installLabel:TextView
     private lateinit var progressPanel:LinearLayout
     private lateinit var progressSpinner:ProgressBar
@@ -284,6 +285,12 @@ class MainActivity: Activity() {
             }
         }
         settingsPage.addView(repositoryInfo)
+        val soloistInfo=card()
+        soloistInfo.addView(label("AGGIORNAMENTI SOLOIST",12f,accent,true))
+        gap(soloistInfo,9)
+        soloistUpdateLabel=label("Stato disponibile quando Teslaudio è attivo.",13f,muted)
+        soloistInfo.addView(soloistUpdateLabel)
+        settingsPage.addView(soloistInfo)
         val control=card()
         control.addView(label("CONTROLLO",12f,accent,true));gap(control,12)
         start=button("Avvia Teslaudio",true)
@@ -725,12 +732,27 @@ class MainActivity: Activity() {
         pool.execute {
             var soloistConnected=false
             var soloistIssue:String?=null
+            var soloistUpdateText:String?=null
+            var soloistUpdateWarning:String?=null
             val healthy=try {
                 val c=URL("http://127.0.0.1:8080/health").openConnection() as HttpURLConnection
                 c.connectTimeout=1200;c.readTimeout=1200
                 val ok=c.responseCode==200
                 if(ok) {
                     val health=org.json.JSONObject(c.inputStream.bufferedReader().use{it.readText()})
+                    health.optJSONObject("soloist_update")?.let { update ->
+                        val remaining=if(update.isNull("days_remaining")) "?" else update.optInt("days_remaining").toString()
+                        val build=update.optString("build_date","").take(10)
+                        val expiry=update.optString("expires_at","").take(10)
+                        val error=update.optString("error","").takeIf{it.isNotBlank() && it!="null"}
+                        soloistUpdateWarning=error ?: when {
+                            update.optBoolean("expired") -> "Build Soloist scaduta"
+                            update.optBoolean("staged") -> "Aggiornamento Soloist pronto; in attesa di player inattivo"
+                            update.optBoolean("checking") -> "Verifica aggiornamenti Soloist…"
+                            else -> null
+                        }
+                        soloistUpdateText="Build: $build · Scadenza: $expiry · Giorni residui: $remaining\n"+(soloistUpdateWarning ?: "Nessun aggiornamento richiesto")
+                    }
                     soloistConnected=health.optBoolean("soloist_ws",false)
                     soloistIssue=health.optString("soloist_error").takeIf{it.isNotBlank() && it!="null"}
                 }
@@ -738,6 +760,7 @@ class MainActivity: Activity() {
             }catch (_:Exception){false}
             handler.post {
                 running=healthy
+                if(soloistUpdateText!=null)soloistUpdateLabel.text=soloistUpdateText
                 consecutiveHealthFailures=if(healthy) 0 else (consecutiveHealthFailures+1).coerceAtMost(3)
                 if(pendingAutomationStop) {
                     pendingAutomationStop=false
@@ -794,7 +817,7 @@ class MainActivity: Activity() {
                     if(soloistConnected){
                         status.text="Teslaudio è in esecuzione"
                         status.setTextColor(accent)
-                        message.text="Soloist WebSocket connesso. Apri http://6.6.6.6:8080 sulla Tesla."
+                        message.text=soloistUpdateWarning ?: "Soloist WebSocket connesso. Apri http://6.6.6.6:8080 sulla Tesla."
                     }else{
                         status.text="Teslaudio avviato · Soloist non connesso"
                         status.setTextColor(Color.rgb(236,190,103))

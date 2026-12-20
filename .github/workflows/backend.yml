@@ -52,7 +52,8 @@ jobs:
                   main.RUNTIME_DIR = base
                   main.SOLOIST_KEY = 'test-key'
                   fake = Path(base) / 'fake-soloist'
-                  fake.write_text('#!/bin/sh\nexec sleep 60\n')
+                  import time
+                  fake.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "Soloist 2.0 build '+str(int(time.time()))+'"; exit 0; fi\nexec sleep 60\n')
                   fake.chmod(0o700)
                   main.SOLOIST_BINARY = str(fake)
                   stale = Path(base) / 'pulse'
@@ -138,3 +139,55 @@ jobs:
 
       - name: Test automatic updates and offline fallback
         run: bash tests/test-auto-update.sh
+
+      - name: Test Soloist expiry and safe renewal
+        run: |
+          PYTHONPATH=server/backend python - <<'PY'
+          import asyncio
+          import time
+          import tempfile
+          from pathlib import Path
+          from soloist_update import SoloistUpdate, parse_build, safe_inactive, DAY
+
+          def executable(path, stamp):
+              path.write_text(f'#!/bin/sh\necho "Soloist 2.0.0.22 build {stamp}"\n')
+              path.chmod(0o700)
+
+          async def test():
+              now = int(time.time())
+              assert parse_build(f'Soloist 2.0.0.22 build {now}') == now
+              for active in (True, False):
+                  for status in ('playing','paused','idle'):
+                      state = {'connected':True, 'is_active':active, 'status':status}
+                      assert safe_inactive(state, True, {}) == (not active and status != 'playing')
+                      assert not safe_inactive(state, False, {})
+                      assert not safe_inactive(state, True, {'wav':1})
+              with tempfile.TemporaryDirectory() as tmp:
+                  binary = Path(tmp)/'soloist'
+                  executable(binary, now-59*DAY)
+                  updater = SoloistUpdate(binary)
+                  await updater.inspect()
+                  assert not updater.due()
+                  updater.build = now-61*DAY
+                  assert updater.due()
+                  updater.last_check = now
+                  assert not updater.due()
+                  executable(binary, now-61*DAY)
+                  executable(updater.pending, now-1*DAY)
+                  await updater.inspect()
+                  assert updater.staged == now-DAY
+                  assert updater.apply()
+                  assert updater.build == now-DAY
+                  assert updater.previous.exists()
+                  assert await updater.rollback()
+                  assert updater.build == now-61*DAY
+                  executable(updater.pending, now-DAY)
+                  await updater.inspect()
+                  assert updater.staged is None
+                  assert not updater.pending.exists()
+                  updater.build = now-91*DAY
+                  assert updater.status()['expired']
+                  restarted = SoloistUpdate(binary)
+                  assert restarted.rejected == now-DAY
+          asyncio.run(test())
+          PY
