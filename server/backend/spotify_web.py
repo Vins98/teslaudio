@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -11,7 +12,7 @@ from urllib.parse import urlencode
 
 from aiohttp import web, ClientTimeout
 
-SCOPES = 'playlist-read-private playlist-read-collaborative user-library-read'
+SCOPES = 'playlist-read-private playlist-read-collaborative user-library-read user-library-modify'
 ACCOUNTS_AUTH = 'https://accounts.spotify.com/authorize'
 ACCOUNTS_TOKEN = 'https://accounts.spotify.com/api/token'
 API_ROOT = 'https://api.spotify.com/v1'
@@ -59,6 +60,7 @@ class SpotifyWeb:
         return {'configured': bool(self.client_id), 'connected': bool(self.token and self.token.get('refresh_token')),
                 'redirect_uri': self.redirect_uri,
                 'library_authorized': 'user-library-read' in (self.token or {}).get('scope','').split(),
+                'library_modify_authorized': 'user-library-modify' in (self.token or {}).get('scope','').split(),
                 'scopes': (self.token or {}).get('scope','')}
 
     def auth_url(self):
@@ -210,16 +212,56 @@ class SpotifyWeb:
         items=[self.album_obj(i.get('album')) for i in (data.get('items') or []) if isinstance(i,dict)]
         return self.page(data,[v for v in items if v],offset,limit)
 
+    @staticmethod
+    def validate_track_uri(uri):
+        if not isinstance(uri, str) or not re.fullmatch(r'spotify:track:[A-Za-z0-9]{22}', uri):
+            raise web.HTTPBadRequest(text='URI brano non valido')
+
+    async def track_saved(self, uri):
+        self.validate_track_uri(uri)
+        data = await self.api_get('/me/library/contains', {'uris': uri}, library=True)
+        if not isinstance(data, list) or len(data) != 1 or type(data[0]) is not bool:
+            raise web.HTTPBadGateway(text='Risposta preferiti Spotify non valida')
+        return data[0]
+
+    async def set_track_saved(self, uri, saved):
+        self.validate_track_uri(uri)
+        if 'user-library-modify' not in (self.token or {}).get('scope','').split():
+            raise web.HTTPForbidden(text='Autorizza nuovamente la libreria Spotify dal telefono')
+        token = await self.access_token()
+        async with self.http.request('PUT' if saved else 'DELETE', API_ROOT + '/me/library',
+                params={'uris': uri}, headers={'Authorization': 'Bearer ' + token},
+                timeout=ClientTimeout(total=20)) as resp:
+            if resp.status == 401:
+                raise web.HTTPUnauthorized(text='Spotify: ricollega il tuo account')
+            if resp.status == 403:
+                raise web.HTTPForbidden(text='Spotify: permesso di modifica libreria negato')
+            if resp.status == 429:
+                raise web.HTTPTooManyRequests(text='Spotify rate limit', headers={'Retry-After':resp.headers.get('Retry-After','5')})
+            if resp.status not in (200, 204):
+                raise web.HTTPBadGateway(text=f'Spotify library HTTP {resp.status}')
+
+    @staticmethod
+    def playlist_obj(obj):
+        if not isinstance(obj, dict) or not obj.get('uri'):
+            return None
+        owner = obj.get('owner') or {}
+        return {'type':'playlist', 'id':obj.get('id'), 'name':obj.get('name') or 'Playlist',
+                'uri':obj.get('uri'), 'cover':SpotifyWeb.image(obj),
+                'artists':owner.get('display_name') or owner.get('id') or 'Playlist',
+                'url':(obj.get('external_urls') or {}).get('spotify')}
+
     async def search(self, query, kind, offset):
         if not 2 <= len(query) <= 120:
             raise web.HTTPBadRequest(text='Inserisci da 2 a 120 caratteri')
-        if kind not in ('track','album','artist'):
+        if kind not in ('track','album','artist','playlist'):
             raise web.HTTPBadRequest(text='Tipo di ricerca non supportato')
         limit=10  # Spotify Development Mode, February 2026
         data=await self.api_get('/search', {'q':query,'type':kind,'offset':offset,'limit':limit})
         result=data.get(kind+'s') or {}
         if kind == 'track': items=[self.track_obj(v) for v in result.get('items',[])]
         elif kind == 'album': items=[self.album_obj(v) for v in result.get('items',[])]
+        elif kind == 'playlist': items=[self.playlist_obj(v) for v in result.get('items',[])]
         else:
             items=[{'type':'artist','name':v.get('name'),'uri':v.get('uri'),
                     'cover':self.image(v),'artists':'Artista',
