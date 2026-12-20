@@ -160,6 +160,7 @@ object TermuxBridge {
             echo '[Teslaudio] Verifica aggiornamenti e avvio backend...'
             exec proot-distro login debian -- /usr/bin/env TESLAUDIO_PROGRESS_PORT='$progressPort' TESLAUDIO_PROGRESS_TOKEN='$progressToken' /bin/bash -c '
                 if [ -n "${'$'}1" ]; then
+                    export TESLAUDIO_AUTO_UPDATE_DONE=1
                     /bin/bash -c "${'$'}(printf "%s" "${'$'}1" | base64 -d)" || echo "[Teslaudio] Verifica aggiornamenti interrotta; avvio locale." >&2
                 else
                     echo "[Teslaudio] Updater non disponibile; avvio locale." >&2
