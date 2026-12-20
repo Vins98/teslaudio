@@ -87,8 +87,18 @@ async function changeOption(name, enabled) {
 }
 shuffleButton.onclick = () => void changeOption('set_shuffle', !serverState.options.shuffle);
 repeatButton.onclick = () => {
-  const mode = serverState.options.repeat;
-  void changeOption(mode === 'off' ? 'set_repeat_context' : 'set_repeat_track', mode !== 'track');
+  // Spotify repeat is a three-state cycle: off -> context -> track -> off.
+  // Soloist exposes separate commands for enabling context/track repeat;
+  // disabling repeat must use set_repeat_context(false), not
+  // set_repeat_track(false), which may leave track-repeat active.
+  const mode = serverState.options?.repeat;
+  if (mode === 'off') {
+    void changeOption('set_repeat_context', true);
+  } else if (mode === 'context') {
+    void changeOption('set_repeat_track', true);
+  } else if (mode === 'track') {
+    void changeOption('set_repeat_context', false);
+  }
 };
 const queueUpcoming = document.querySelector('#queue-upcoming');
 const queuePrevious = document.querySelector('#queue-previous');
