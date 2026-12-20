@@ -6,6 +6,7 @@ on:
     paths:
       - 'server/**'
       - 'scripts/**'
+      - 'tests/**'
       - '.github/workflows/backend.yml'
   workflow_dispatch:
 
@@ -24,7 +25,7 @@ jobs:
       - name: Compile Python backend
         run: python -m compileall -q server/backend
       - name: Check shell scripts
-        run: bash -n scripts/install.sh scripts/run.sh scripts/stop.sh
+        run: for script in scripts/*.sh tests/*.sh; do bash -n "$script" || exit 1; done
       - name: Verify Soloist failure diagnostic strings
         run: |
           python - <<'PY'
@@ -134,3 +135,6 @@ jobs:
               assert len(results['items']) == 1 and results['items'][0]['type'] == 'playlist'
           asyncio.run(test())
           PY
+
+      - name: Test automatic updates and offline fallback
+        run: bash tests/test-auto-update.sh
