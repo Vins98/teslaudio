@@ -36,7 +36,8 @@ function paintOptions() {
   document.querySelector('#repeat-one').hidden = opts.repeat !== 'track';
   likeButton.disabled = !currentTrackUri() || !spotifyModifyAuthorized || liked === null || likeBusy;
   likeButton.classList.toggle('liked', liked === true);
-  likeButton.setAttribute('aria-pressed', liked === null ? 'false' : String(liked));
+  if (liked === null) likeButton.removeAttribute('aria-pressed');
+  else likeButton.setAttribute('aria-pressed', String(liked));
   likeButton.title = !spotifyModifyAuthorized ? 'Autorizza Preferiti nella scheda Playlist sul telefono' :
     liked === null ? 'Stato preferiti non disponibile' : liked ? 'Rimuovi dai preferiti' : 'Aggiungi ai preferiti';
 }
@@ -776,6 +777,8 @@ async function initSpotifyPlaylists() {
   try {
     const data = await requestJSON('/api/spotify/status');
     if (!data.configured) {
+      spotifyWebConnected = spotifyLibraryAuthorized = spotifyModifyAuthorized = false;
+      ++likeSequence; liked = null; likeBusy = false; paintOptions();
       playlistStatus.textContent = 'Configura SPOTIFY_CLIENT_ID e registra il Redirect URI nel Spotify Developer Dashboard.';
       playlistConnect.hidden = true; return;
     }
@@ -858,7 +861,9 @@ function renderAuthReminder(){
   for(const name of ['tracks','albums']) {
     if (!collections[name].loaded) $(name+'-status').textContent = text || 'Apri la sezione per caricare i contenuti.';
   }
-  if (spotifyWebConnected && (!spotifyLibraryAuthorized || !spotifyModifyAuthorized)) {
+  if (!spotifyWebConnected) {
+    playlistConnect.textContent = 'Collega Spotify';
+  } else if (!spotifyLibraryAuthorized || !spotifyModifyAuthorized) {
     playlistConnect.hidden = false;
     playlistConnect.textContent = 'Autorizza Libreria';
     playlistStatus.textContent = 'Playlist collegate. Per leggere e modificare Preferiti e Album rinnova l’autorizzazione Spotify sul telefono.';
@@ -964,7 +969,7 @@ $('search-more').onclick=()=>void loadCollection('search',false);
 const initialShowPanel=showPanel;
 showPanel=function(name){
   initialShowPanel(name);
-  if ((name==='tracks'||name==='albums')&&!collections[name].loaded && !collections[name].loading) {
+  if ((name==='tracks'||name==='albums')&&!collections[name].loaded && !collections[name].loading && !(name==='albums' && !$('album-detail').hidden)) {
     if (spotifyWebConnected && spotifyLibraryAuthorized) void loadCollection(name,true);
     else renderAuthReminder();
   }
