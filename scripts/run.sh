@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 cd /root/teslaudio
+# Manual Termux starts use the same updater. Re-exec after a possible checkout change.
+if [[ "${TESLAUDIO_AUTO_UPDATE_DONE:-0}" != 1 && -f scripts/auto-update.sh ]]; then
+    export TESLAUDIO_AUTO_UPDATE_DONE=1
+    bash scripts/auto-update.sh || echo '[Teslaudio] Verifica aggiornamenti interrotta; avvio locale.' >&2
+    exec /bin/bash /root/teslaudio/scripts/run.sh
+fi
 config=/root/.config/teslaudio/credentials.env
 [[ -f "$config" ]] || { echo 'Configurazione mancante' >&2; exit 1; }
 set -a
