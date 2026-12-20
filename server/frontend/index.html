@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0d11">
-  <title>Teslaudio v0.9 · Tesla display</title>
-  <link rel="icon" href="/static/icons/favicon.ico?v=090" sizes="any">
-  <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/teslaudio-32.png?v=090">
-  <link rel="apple-touch-icon" href="/static/icons/teslaudio-180.png?v=090">
+  <title>Teslaudio v1.0 RC4 · Tesla display</title>
+  <link rel="icon" href="/static/icons/favicon.ico?v=104" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/teslaudio-32.png?v=104">
+  <link rel="apple-touch-icon" href="/static/icons/teslaudio-180.png?v=104">
   <link rel="manifest" href="/static/manifest.webmanifest">
-  <link rel="stylesheet" href="/static/style.css?v=090">
+  <link rel="stylesheet" href="/static/style.css?v=104">
 </head>
 <body>
   <main class="app-shell">
     <section class="player-panel" aria-label="Player Spotify">
-      <header class="brand"><img class="brand-mark" src="/static/icons/teslaudio-icon-512.png" alt="" width="42" height="42"><span class="brand-wordmark">Tesl<span>audio</span></span><span class="version">v0.9</span></header>
+      <header class="brand"><img class="brand-mark" src="/static/icons/teslaudio-icon-512.png" alt="" width="42" height="42"><span class="brand-wordmark">Tesl<span>audio</span></span><span class="version">v1.0 RC4</span></header>
       <div class="player-center">
         <img class="cover" id="cover" src="/static/artwork.png" alt="Copertina del brano">
         <div class="track-info"><h1 id="title">Spotify Live</h1><p class="sub" id="artist">Teslaudio · Soloist</p></div>
@@ -36,11 +36,12 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 6 10 6-10 6V6ZM19 5v14"/></svg>
           </button>
         </div>
-        <div class="volume-control">
-          <svg class="volume-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5ZM15 9a5 5 0 0 1 0 6M18 6a9 9 0 0 1 0 12"/></svg>
-          <input id="volume" class="media-range" type="range" min="0" max="100" step="1" value="100" aria-label="Volume Spotify Connect">
-          <span id="volume-value" class="volume-number">—</span>
+        <div class="player-options" aria-label="Opzioni di riproduzione">
+          <button id="shuffle" class="option-btn" type="button" aria-label="Riproduzione casuale" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 7 12 12 12h3m-4-4 4 4-4 4M3 18h3c5 0 7-12 12-12h3m-4-4 4 4-4 4"/></svg></button>
+          <button id="like" class="option-btn" type="button" aria-label="Preferiti" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3.8 13C-2 7 6 1 12 7c6-6 14 0 8.2 6Z"/></svg></button>
+          <button id="repeat" class="option-btn" type="button" aria-label="Ripetizione" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/></svg><span id="repeat-one" hidden>1</span></button>
         </div>
+        <p id="options-status" class="options-status" role="status"></p>
         <div class="player-footer"><span id="status" role="status"><span class="connect-spinner" aria-hidden="true"></span><span id="status-text">Connessione WAV automatica…</span></span><button id="disconnect" class="disconnect-btn" type="button" title="Disconnette WAV e mette Spotify in pausa" aria-label="Disconnetti audio e metti Spotify in pausa" hidden>Disconnetti</button></div>
       </div>
       <details class="debug-panel"><summary>Diagnostica</summary><p><a href="/debug/audio" target="_blank" rel="noopener">Test sorgente audio (JSON)</a></p><pre id="diagnostics"></pre></details>
@@ -113,11 +114,11 @@
           <section class="library-section">
             <h2>Cerca su Spotify</h2>
             <form id="search-form" class="library-search">
-              <input id="search-text" type="search" placeholder="Brano, album o artista…" minlength="2" maxlength="120" required aria-label="Cerca su Spotify">
-              <select id="search-kind" aria-label="Tipo di ricerca"><option value="track">Brani</option><option value="album">Album</option><option value="artist">Artisti</option></select>
+              <input id="search-text" type="search" placeholder="Brano, album, artista o playlist…" minlength="2" maxlength="120" required aria-label="Cerca su Spotify">
+              <select id="search-kind" aria-label="Tipo di ricerca"><option value="track">Brani</option><option value="album">Album</option><option value="artist">Artisti</option><option value="playlist">Playlist</option></select>
               <button type="submit" class="small-btn">Cerca</button>
             </form>
-            <p class="playlist-note" id="search-status">Cerca un artista, album o brano.</p>
+            <p class="playlist-note" id="search-status">Cerca un artista, album, brano o playlist.</p>
             <div id="search-list" class="library-list"></div>
             <button type="button" class="small-btn" id="search-more" hidden>Altri risultati</button>
           </section>
@@ -126,6 +127,6 @@
     </section>
     <audio id="audio" preload="none" playsinline hidden></audio>
   </main>
-  <script type="module" src="/static/app.js?v=090"></script>
+  <script type="module" src="/static/app.js?v=104"></script>
 </body>
 </html>

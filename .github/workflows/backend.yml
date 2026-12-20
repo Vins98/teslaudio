@@ -90,3 +90,47 @@ jobs:
                   assert not failed_path.exists()
           asyncio.run(test())
           PY
+
+      - name: Validate frontend JavaScript
+        run: node --check server/frontend/app.js
+      - name: Test RC4 player commands and Spotify library integration
+        run: |
+          PYTHONPATH=server/backend python - <<'PY'
+          import asyncio
+          from unittest.mock import AsyncMock
+          from aiohttp import web
+          import main
+          from spotify_web import SpotifyWeb
+
+          async def test():
+              rt = main.Runtime()
+              rt.ws = AsyncMock()
+              rt.ws.closed = False
+              rt.apply({'type':'playback_state','options':{'shuffle':False,'repeat':'off'}})
+              rt.apply({'type':'options_changed','options':{'shuffle':True,'repeat':'track'}})
+              assert rt.state['options'] == {'shuffle':True,'repeat':'track'}
+              for command in ('set_shuffle','set_repeat_context','set_repeat_track'):
+                  await rt.control(command, {'enabled':True})
+                  rt.ws.send_json.assert_awaited_with({'type':'command','command':command,'enabled':True})
+                  try:
+                      await rt.control(command, {'enabled':1})
+                  except web.HTTPBadRequest:
+                      pass
+                  else:
+                      raise AssertionError('Expected invalid enabled rejection')
+              try:
+                  await rt.control('set_volume', {'volume':50})
+              except web.HTTPBadRequest:
+                  pass
+              else:
+                  raise AssertionError('Expected fixed volume rejection')
+              api = SpotifyWeb(None, 8080)
+              uri = 'spotify:track:' + 'A'*22
+              api.api_get = AsyncMock(return_value=[True])
+              assert await api.track_saved(uri) is True
+              api.api_get.assert_awaited_with('/me/library/contains', {'uris':uri}, library=True)
+              api.api_get = AsyncMock(return_value={'playlists':{'items':[None,{'uri':'spotify:playlist:'+'B'*22,'name':'Mix'}]}})
+              results = await api.search('Mix','playlist',0)
+              assert len(results['items']) == 1 and results['items'][0]['type'] == 'playlist'
+          asyncio.run(test())
+          PY

@@ -13,8 +13,83 @@ const title = document.querySelector('#title');
 const artist = document.querySelector('#artist');
 const status = document.querySelector('#status-text');
 const diagnostics = document.querySelector('#diagnostics');
-const volume = document.querySelector('#volume');
-const volumeValue = document.querySelector('#volume-value');
+const shuffleButton = document.querySelector('#shuffle');
+const repeatButton = document.querySelector('#repeat');
+const likeButton = document.querySelector('#like');
+const optionsStatus = document.querySelector('#options-status');
+let likeUri = null, liked = null, likeBusy = false, likeSequence = 0;
+let optionsBusy = false, lastLikeCheck = 0;
+let spotifyWebConnected = false, spotifyLibraryAuthorized = false, spotifyModifyAuthorized = false;
+function currentTrackUri() {
+  const uri = serverState.item?.uri ?? serverState.item?.entity?.uri;
+  return serverState.connected && serverState.logged_in && /^spotify:track:[A-Za-z0-9]{22}$/.test(uri || '') ? uri : null;
+}
+function paintOptions() {
+  const opts = serverState.options || {};
+  const ready = serverState.connected && serverState.logged_in && serverState.is_active;
+  shuffleButton.disabled = !ready || optionsBusy || typeof opts.shuffle !== 'boolean';
+  repeatButton.disabled = !ready || optionsBusy || !['off','context','track'].includes(opts.repeat);
+  shuffleButton.setAttribute('aria-pressed', String(opts.shuffle === true));
+  shuffleButton.title = opts.shuffle ? 'Disattiva casuale' : 'Attiva casuale';
+  repeatButton.setAttribute('aria-pressed', String(opts.repeat === 'context' || opts.repeat === 'track'));
+  repeatButton.title = ({off:'Ripetizione disattivata',context:'Ripeti album o playlist',track:'Ripeti brano'})[opts.repeat] || 'Ripetizione non disponibile';
+  document.querySelector('#repeat-one').hidden = opts.repeat !== 'track';
+  likeButton.disabled = !currentTrackUri() || !spotifyModifyAuthorized || liked === null || likeBusy;
+  likeButton.classList.toggle('liked', liked === true);
+  if (liked === null) likeButton.removeAttribute('aria-pressed');
+  else likeButton.setAttribute('aria-pressed', String(liked));
+  likeButton.title = !spotifyModifyAuthorized ? 'Autorizza Preferiti nella scheda Playlist sul telefono' :
+    liked === null ? 'Stato preferiti non disponibile' : liked ? 'Rimuovi dai preferiti' : 'Aggiungi ai preferiti';
+}
+async function refreshLike(force=false) {
+  const uri = currentTrackUri();
+  if (uri !== likeUri) {
+    likeUri = uri; liked = null; likeBusy = false; lastLikeCheck = 0; ++likeSequence;
+    optionsStatus.textContent = '';
+  }
+  paintOptions();
+  if (!uri || !spotifyWebConnected || !spotifyLibraryAuthorized || likeBusy || (!force && Date.now()-lastLikeCheck < 30000)) return;
+  lastLikeCheck = Date.now();
+  const seq = ++likeSequence;
+  likeBusy = true; paintOptions();
+  try {
+    const data = await requestJSON('/api/spotify/like?uri='+encodeURIComponent(uri));
+    if (seq === likeSequence && uri === currentTrackUri()) liked = data.saved === true;
+  } catch(e) {
+    if (seq === likeSequence) { liked = null; optionsStatus.textContent = 'Preferiti: '+e.message; }
+  } finally { if (seq === likeSequence) { likeBusy = false; paintOptions(); } }
+}
+likeButton.onclick = async () => {
+  const uri = currentTrackUri();
+  if (!uri || likeButton.disabled) return;
+  const seq = ++likeSequence;
+  const wanted = !liked;
+  likeBusy = true; paintOptions();
+  try {
+    const data = await requestJSON('/api/spotify/like?uri='+encodeURIComponent(uri), {
+      method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({saved:wanted})
+    });
+    if (seq === likeSequence && uri === currentTrackUri()) {
+      liked = data.saved === true;
+      optionsStatus.textContent = liked ? 'Aggiunto ai preferiti' : 'Rimosso dai preferiti';
+      collections.tracks.loaded = false;
+    }
+  } catch(e) {
+    if (seq === likeSequence) { liked = null; optionsStatus.textContent = 'Preferiti: '+e.message; }
+  } finally { if (seq === likeSequence) { likeBusy = false; lastLikeCheck = 0; paintOptions(); } }
+};
+async function changeOption(name, enabled) {
+  if (optionsBusy) return;
+  optionsBusy = true; paintOptions();
+  try { await command(name,{enabled}); optionsStatus.textContent = ''; }
+  catch(e) { optionsStatus.textContent = e.message; }
+  finally { optionsBusy = false; paintOptions(); }
+}
+shuffleButton.onclick = () => void changeOption('set_shuffle', !serverState.options.shuffle);
+repeatButton.onclick = () => {
+  const mode = serverState.options.repeat;
+  void changeOption(mode === 'off' ? 'set_repeat_context' : 'set_repeat_track', mode !== 'track');
+};
 const queueUpcoming = document.querySelector('#queue-upcoming');
 const queuePrevious = document.querySelector('#queue-previous');
 const queueStatus = document.querySelector('#queue-status');
@@ -40,7 +115,6 @@ let previousPress = 0;
 let actionBusy = false;
 let resumeWatchdog = null;
 let resumeAttempt = 0;
-let volumeDragging = false;
 let seekDragging = false;
 let seekPendingUntil = 0;
 let seekPendingMs = null;
@@ -174,12 +248,7 @@ function syncUI() {
   title.textContent = item.title;
   artist.textContent = item.artist;
   if (cover.src !== item.artwork) cover.src = item.artwork;
-  if (volume && !volumeDragging && Number.isFinite(Number(serverState.volume)) && serverState.volume !== null) {
-    const v = Math.max(0, Math.min(100, Number(serverState.volume)));
-    volume.value = String(v);
-    volumeValue.textContent = `${v}%`;
-    paintRange(volume, v);
-  }
+  void refreshLike();
   if (mediaSupported && sessionActive) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: item.title, artist: item.artist, album: item.album,
@@ -535,19 +604,6 @@ events.onmessage = message => {
 };
 events.onerror = () => { info('Connessione stato Soloist interrotta: riconnessione…'); };
 
-// Spotify device volume: 0–100. This is separate from Android system volume.
-volume.addEventListener('input', () => {
-  volumeDragging = true;
-  volumeValue.textContent = `${volume.value}%`;
-  paintRange(volume, volume.value);
-});
-volume.addEventListener('change', async () => {
-  const value = Number(volume.value);
-  try { await command('set_volume', {volume: value}); }
-  catch (e) { lastError = `Volume: ${e.message}`; info(lastError); }
-  finally { volumeDragging = false; updateDiagnostics(); }
-});
-
 function updateDiagnostics() {
   const duration = entityInfo(serverState.item).durationMs;
   diagnostics.textContent = [
@@ -572,7 +628,6 @@ function updateDiagnostics() {
 setInterval(() => { updateTimeline(); syncPosition(); paintTransport(); updateDiagnostics(); }, 250);
 // No periodic automatic reset: it caused a second interruption after Play.
 // Optional clock diagnostics are refreshed only with an explicit request.
-paintRange(volume, volume.value);
 updateTimeline();
 paintTransport();
 updateDiagnostics();
@@ -722,6 +777,8 @@ async function initSpotifyPlaylists() {
   try {
     const data = await requestJSON('/api/spotify/status');
     if (!data.configured) {
+      spotifyWebConnected = spotifyLibraryAuthorized = spotifyModifyAuthorized = false;
+      ++likeSequence; liked = null; likeBusy = false; paintOptions();
       playlistStatus.textContent = 'Configura SPOTIFY_CLIENT_ID e registra il Redirect URI nel Spotify Developer Dashboard.';
       playlistConnect.hidden = true; return;
     }
@@ -730,6 +787,9 @@ async function initSpotifyPlaylists() {
     playlistReload.hidden = !data.connected;
     spotifyWebConnected = data.connected;
     spotifyLibraryAuthorized = Boolean(data.library_authorized);
+    spotifyModifyAuthorized = Boolean(data.library_modify_authorized);
+    if (!data.connected) { ++likeSequence; liked = null; likeBusy = false; }
+    void refreshLike(true);
     renderAuthReminder();
     if (data.connected) await loadPlaylists(true);
     else playlistStatus.textContent = 'Collega Spotify Web API per leggere le tue playlist.';
@@ -785,8 +845,6 @@ uiTabs.forEach((tab, index) => {
 
 
 // === v0.8 – Spotify Library (Web API only, WAV/Soloist player unchanged) ===
-let spotifyWebConnected = false;
-let spotifyLibraryAuthorized = false;
 let currentDetail = null;
 const collections = {
   tracks:{endpoint:'/api/spotify/tracks',offset:0,loading:false,loaded:false},
@@ -803,10 +861,12 @@ function renderAuthReminder(){
   for(const name of ['tracks','albums']) {
     if (!collections[name].loaded) $(name+'-status').textContent = text || 'Apri la sezione per caricare i contenuti.';
   }
-  if (spotifyWebConnected && !spotifyLibraryAuthorized) {
+  if (!spotifyWebConnected) {
+    playlistConnect.textContent = 'Collega Spotify';
+  } else if (!spotifyLibraryAuthorized || !spotifyModifyAuthorized) {
     playlistConnect.hidden = false;
     playlistConnect.textContent = 'Autorizza Libreria';
-    playlistStatus.textContent = 'Playlist collegate. Per usare Preferiti e Album rinnova l’autorizzazione Spotify sul telefono.';
+    playlistStatus.textContent = 'Playlist collegate. Per leggere e modificare Preferiti e Album rinnova l’autorizzazione Spotify sul telefono.';
   } else if (spotifyWebConnected) {
     playlistConnect.hidden = true;
     playlistConnect.textContent = 'Collega Spotify';
@@ -831,7 +891,7 @@ function libraryRow(item, statusElement){
   const sub=document.createElement('div');sub.className='library-row-sub';sub.textContent=item.artists || (item.type==='album'?'Album':'Spotify');
   text.append(name,sub);
   const actions=document.createElement('div');actions.className='library-row-actions';
-  if (item.type==='track' || item.type==='album') {
+  if (item.type==='track' || item.type==='album' || item.type==='playlist') {
     const play=document.createElement('button');play.className='library-action primary';play.textContent='▶';play.title='Riproduci';play.setAttribute('aria-label',`Riproduci ${item.name}`);
     play.onclick=async()=>{play.disabled=true;try{await playSpotifyURI(item.uri,statusElement);}catch(e){statusElement.textContent=e.message;}finally{play.disabled=false;}};
     actions.append(play);
@@ -842,7 +902,11 @@ function libraryRow(item, statusElement){
     actions.append(add);
   }
   if(item.type==='album') {
-    const browse=document.createElement('button');browse.className='library-action';browse.textContent='Brani';browse.onclick=()=>openAlbum(item);actions.append(browse);
+    const browse=document.createElement('button');browse.className='library-action';browse.textContent='Brani';browse.onclick=()=>{showPanel('albums');openAlbum(item);};actions.append(browse);
+  }
+  if(item.type==='playlist') {
+    const browse=document.createElement('button');browse.className='library-action';browse.textContent='Brani';
+    browse.onclick=()=>{showPanel('playlists');openPlaylist(item);};actions.append(browse);
   }
   if(item.url && /^https:\/\/open\.spotify\.com\//.test(item.url)) {
     const link=document.createElement('a');link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';link.textContent='↗';link.className='library-action library-link';link.setAttribute('aria-label',`Apri ${item.name} in Spotify`);actions.append(link);
@@ -905,7 +969,7 @@ $('search-more').onclick=()=>void loadCollection('search',false);
 const initialShowPanel=showPanel;
 showPanel=function(name){
   initialShowPanel(name);
-  if ((name==='tracks'||name==='albums')&&!collections[name].loaded && !collections[name].loading) {
+  if ((name==='tracks'||name==='albums')&&!collections[name].loaded && !collections[name].loading && !(name==='albums' && !$('album-detail').hidden)) {
     if (spotifyWebConnected && spotifyLibraryAuthorized) void loadCollection(name,true);
     else renderAuthReminder();
   }
