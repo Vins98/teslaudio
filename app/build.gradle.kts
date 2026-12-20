@@ -47,5 +47,6 @@ android {
         }
     }
 
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("scripts"))
     buildFeatures { viewBinding = false }
 }

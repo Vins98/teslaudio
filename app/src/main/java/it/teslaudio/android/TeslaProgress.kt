@@ -69,7 +69,7 @@ object TeslaProgressRuntime {
             synchronized(this) {
                 if(owner==requestId && prefs.getString("request_id","")==requestId &&
                     prefs.getString("stage","")==stage) {
-                    if(stage=="run") prefs.edit().putBoolean("run_ack",true).apply()
+                    if(stage=="run") prefs.edit().putBoolean("run_ack",true).putString("run_progress",line).apply()
                     else append(app,line)
                 }
             }

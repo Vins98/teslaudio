@@ -25,6 +25,8 @@ fi
 if [[ ! -x server/.venv/bin/python ]]; then progress 'Creazione ambiente virtuale Python...'; python3 -m venv server/.venv; fi
 progress 'Installazione dipendenze Python con pip...'
 server/.venv/bin/pip install --disable-pip-version-check -r server/requirements.txt
+mkdir -p /root/.cache/teslaudio
+sha256sum server/requirements.txt | cut -d' ' -f1 > /root/.cache/teslaudio/installed_requirements
 mkdir -p /root/.local/bin /root/.cache/teslaudio /root/.config/teslaudio
 case "$(uname -m)" in
   aarch64|arm64) arch=arm64 ;;

@@ -134,9 +134,10 @@ object TermuxBridge {
             TESLAUDIO_DEBIAN_SETUP
         """.trimIndent().replace("            TESLAUDIO_DEBIAN_SETUP","TESLAUDIO_DEBIAN_SETUP") + "\n"
     }
-    fun launch(progressPort:Int,progressToken:String):String {
+    fun launch(ctx:Context,progressPort:Int,progressToken:String):String {
         require(progressPort in 1..65535)
         require(progressToken.matches(Regex("[a-f0-9]{32}")))
+        val updater=runCatching { ctx.assets.open("auto-update.sh").bufferedReader().use { encoded(it.readText()) } }.getOrDefault("")
         val ack=Base64.encodeToString(
             "Termux ha eseguito lo script di avvio.".toByteArray(Charsets.UTF_8),
             Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
@@ -156,8 +157,148 @@ object TermuxBridge {
                 echo '[Teslaudio] Debian non trovata: usa Ripara installazione.' >&2
                 exit 32
             fi
-            echo '[Teslaudio] Avvio proot Debian e backend Python...'
-            exec proot-distro login debian -- /bin/bash /root/teslaudio/scripts/run.sh
+            echo '[Teslaudio] Verifica aggiornamenti e avvio backend...'
+            # Keep the command on one line: proot-distro ps is parsed during stop.
+            exec proot-distro login debian -- /usr/bin/env TESLAUDIO_PROGRESS_PORT='$progressPort' TESLAUDIO_PROGRESS_TOKEN='$progressToken' /bin/bash -c 'if [ -n "${'$'}1" ]; then export TESLAUDIO_AUTO_UPDATE_DONE=1; /bin/bash -c "${'$'}(printf "%s" "${'$'}1" | base64 -d)" || echo "[Teslaudio] Verifica aggiornamenti interrotta; avvio locale." >&2; else echo "[Teslaudio] Updater non disponibile; avvio locale." >&2; fi; exec /bin/bash /root/teslaudio/scripts/run.sh' /root/teslaudio/scripts/run.sh '$updater'
+        """.trimIndent() + "\n"
+    }
+    fun shutdown() = """
+        set -Eeuo pipefail
+        echo '[Teslaudio] Arresto del processo Python tramite PID file...'
+        stop_result=0
+        proot-distro login debian -- /bin/bash /root/teslaudio/scripts/stop.sh || stop_result=${'$'}?
+        echo "[Teslaudio] Esito stop.sh: ${'$'}stop_result"
+        sessions="${'$'}(proot-distro ps)"
+        echo '[Teslaudio] Sessioni proot correnti:'
+        printf '%s\n' "${'$'}sessions"
+        targets="${'$'}(printf '%s\n' "${'$'}sessions" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+        for pid in ${'$'}targets; do
+            case "${'$'}pid" in *[!0-9]*|'') echo "PID proot non valido: ${'$'}pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID ${'$'}pid..."
+            proot-distro kill --signal TERM "${'$'}pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="${'$'}(proot-distro ps)"
+            remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+            [ -z "${'$'}remaining" ] && break
+            sleep 1
+        done
+        current="${'$'}(proot-distro ps)"
+        remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+        for pid in ${'$'}remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot ${'$'}pid..."
+            proot-distro kill --signal KILL "${'$'}pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Nessuna chiusura confermata. stop.sh exit=${'$'}stop_result" >&2
+        exit 9
+    """.trimIndent() + "\n"
+}
+}1" ]; then
+                    /bin/bash -c "${'
+        """.trimIndent() + "\n"
+    }
+    fun shutdown() = """
+        set -Eeuo pipefail
+        echo '[Teslaudio] Arresto del processo Python tramite PID file...'
+        stop_result=0
+        proot-distro login debian -- /bin/bash /root/teslaudio/scripts/stop.sh || stop_result=${'$'}?
+        echo "[Teslaudio] Esito stop.sh: ${'$'}stop_result"
+        sessions="${'$'}(proot-distro ps)"
+        echo '[Teslaudio] Sessioni proot correnti:'
+        printf '%s\n' "${'$'}sessions"
+        targets="${'$'}(printf '%s\n' "${'$'}sessions" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+        for pid in ${'$'}targets; do
+            case "${'$'}pid" in *[!0-9]*|'') echo "PID proot non valido: ${'$'}pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID ${'$'}pid..."
+            proot-distro kill --signal TERM "${'$'}pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="${'$'}(proot-distro ps)"
+            remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+            [ -z "${'$'}remaining" ] && break
+            sleep 1
+        done
+        current="${'$'}(proot-distro ps)"
+        remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+        for pid in ${'$'}remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot ${'$'}pid..."
+            proot-distro kill --signal KILL "${'$'}pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Nessuna chiusura confermata. stop.sh exit=${'$'}stop_result" >&2
+        exit 9
+    """.trimIndent() + "\n"
+}
+}(printf "%s" "${'
+        """.trimIndent() + "\n"
+    }
+    fun shutdown() = """
+        set -Eeuo pipefail
+        echo '[Teslaudio] Arresto del processo Python tramite PID file...'
+        stop_result=0
+        proot-distro login debian -- /bin/bash /root/teslaudio/scripts/stop.sh || stop_result=${'$'}?
+        echo "[Teslaudio] Esito stop.sh: ${'$'}stop_result"
+        sessions="${'$'}(proot-distro ps)"
+        echo '[Teslaudio] Sessioni proot correnti:'
+        printf '%s\n' "${'$'}sessions"
+        targets="${'$'}(printf '%s\n' "${'$'}sessions" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+        for pid in ${'$'}targets; do
+            case "${'$'}pid" in *[!0-9]*|'') echo "PID proot non valido: ${'$'}pid" >&2; exit 2;; esac
+            echo "[Teslaudio] Chiusura proot Teslaudio PID ${'$'}pid..."
+            proot-distro kill --signal TERM "${'$'}pid" || true
+        done
+        for attempt in 1 2 3 4 5 6 7 8; do
+            current="${'$'}(proot-distro ps)"
+            remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+            [ -z "${'$'}remaining" ] && break
+            sleep 1
+        done
+        current="${'$'}(proot-distro ps)"
+        remaining="${'$'}(printf '%s\n' "${'$'}current" | awk '${'$'}2=="debian" && index(${'$'}0,"/root/teslaudio/scripts/run.sh")>0 {print ${'$'}1}')"
+        for pid in ${'$'}remaining; do
+            echo "[Teslaudio] Sessione ancora attiva, SIGKILL a proot ${'$'}pid..."
+            proot-distro kill --signal KILL "${'$'}pid" || true
+        done
+        backend_alive() {
+            ( exec 3<>/dev/tcp/127.0.0.1/8080 ) 2>/dev/null
+        }
+        for attempt in 1 2 3 4 5 6; do
+            if ! backend_alive; then
+                echo '[Teslaudio] Arresto verificato: porta backend 8080 chiusa.'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '[Teslaudio] ERRORE: il backend risponde ancora sulla porta 8080.' >&2
+        echo "[Teslaudio] Nessuna chiusura confermata. stop.sh exit=${'$'}stop_result" >&2
+        exit 9
+    """.trimIndent() + "\n"
+}
+}1" | base64 -d)" || echo "[Teslaudio] Verifica aggiornamenti interrotta; avvio locale." >&2
+                fi
+                exec /bin/bash /root/teslaudio/scripts/run.sh
+            ' /root/teslaudio/scripts/run.sh '$updater'
         """.trimIndent() + "\n"
     }
     fun shutdown() = """

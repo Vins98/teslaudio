@@ -17,6 +17,9 @@ from spotify_web import SpotifyWeb, is_loopback
 
 BASE = Path(__file__).resolve().parent.parent
 WEB = BASE / 'frontend'
+REVISION = os.getenv('TESLAUDIO_REVISION', 'local')
+if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', REVISION):
+    REVISION = 'local'
 HOST = os.getenv('TESLAUDIO_HOST', '0.0.0.0')
 PORT = int(os.getenv('TESLAUDIO_PORT', '8080'))
 SOLOIST_WS_PORT = int(os.getenv('SOLOIST_WS_PORT', '9090'))
@@ -493,18 +496,18 @@ async def cleanup(app):
 
 
 async def index(_):
+    page = (WEB / 'index.html').read_text(encoding='utf-8')
+    # Tie frontend assets to the installed revision rather than a hardcoded UI version.
+    page = re.sub(r'(/static/(?:app\.js|style\.css))(?:\?v=[^"\s]*)?', lambda m: m[1] + '?v=' + REVISION, page)
     if not os.getenv('SPOTIFY_CLIENT_ID', '').strip():
-        page = (WEB / 'index.html').read_text(encoding='utf-8')
-        # Hide optional tabs, preserving DOM nodes required by the existing JS.
         css = '<style>#tab-playlists,#tab-tracks,#tab-albums,#tab-search{display:none!important}</style>'
         page = page.replace('</head>', css + '</head>', 1)
-        return web.Response(text=page, content_type='text/html', headers={'Cache-Control':'no-store'})
-    return web.FileResponse(WEB / 'index.html', headers={'Cache-Control': 'no-store'})
+    return web.Response(text=page, content_type='text/html', headers={'Cache-Control':'no-store'})
 
 
 async def health(request):
     rt = request.app['runtime']
-    return web.json_response({'version': '0.8.2', 'soloist_ws': rt.state['connected'],
+    return web.json_response({'version': '0.8.2', 'revision': REVISION, 'soloist_ws': rt.state['connected'],
                               'status': rt.state['status'], 'soloist_error': None if rt.state['connected'] else rt.soloist_diagnostic(),
                               'audio': 'wav_live_6h', 'wav_clients': len(rt.wav_sessions)})
 
