@@ -23,7 +23,7 @@ SOLOIST_WS_PORT = int(os.getenv('SOLOIST_WS_PORT', '9090'))
 SOLOIST_BINARY = os.getenv('SOLOIST_BINARY', '/root/soloist')
 SOLOIST_NAME = os.getenv('SOLOIST_DEVICE_NAME', 'Teslaudio')
 SOLOIST_KEY = os.getenv('SOLOIST_API_KEY', '')
-RUNTIME_DIR = os.getenv('TESLAUDIO_RUNTIME_DIR', '/tmp/runtime')
+RUNTIME_DIR = os.getenv('TESLAUDIO_RUNTIME_DIR', '/tmp/ta')
 SAMPLE_RATE, CHANNELS, BITS = 44100, 2, 16
 BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * BITS // 8
 SESSION_SECONDS = int(os.getenv('TESLAUDIO_SESSION_SECONDS', str(6 * 60 * 60)))
@@ -144,8 +144,8 @@ class Runtime:
         base = Path(RUNTIME_DIR)
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.runtime_path = Path(tempfile.mkdtemp(prefix='td-', dir=base))
-        pulse_path = self.runtime_path / 'pulse'
-        pulse_path.mkdir(mode=0o700)
+        # Short Unix socket paths avoid sockaddr_un limits under PRoot.
+        pulse_path = self.runtime_path
         socket_path = pulse_path / 'native'
         self.env['XDG_RUNTIME_DIR'] = str(self.runtime_path)
         self.env['PULSE_RUNTIME_PATH'] = str(pulse_path)
