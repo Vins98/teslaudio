@@ -7,8 +7,7 @@ set -a
 source "$config"
 set +a
 export SOLOIST_BINARY=/root/.local/bin/soloist
-export XDG_RUNTIME_DIR=/tmp/runtime
-export TESLAUDIO_RUNTIME_DIR=/tmp/runtime
+export TESLAUDIO_RUNTIME_DIR=/tmp/ta
 unset PULSE_SERVER
 mkdir -p /root/.cache/teslaudio
 # Python owns the PID file and exclusive startup lock.
