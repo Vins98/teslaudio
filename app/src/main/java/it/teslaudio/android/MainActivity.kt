@@ -683,6 +683,8 @@ class MainActivity: Activity() {
                     val setupMissing=exit==31 || exit==32 ||
                         detail.contains("No such file or directory",true)
                     val explanation=when {
+                        detail.contains("PulseAudio",true) -> "Errore durante l'avvio di PulseAudio. Controlla i log qui sotto. Se hai appena aggiornato l'app, usa Impostazioni → Ripara / aggiorna installazione per aggiornare anche il backend."
+                        detail.contains("Teslaudio backend already running",true) -> "Un backend Teslaudio è già attivo. Arrestalo prima di avviare un'altra istanza."
                         setupMissing -> "I file di avvio o Debian non risultano disponibili. Apri Impostazioni → Ripara / aggiorna installazione."
                         exit==137 || exit==9 || detail.contains("SIGKILL",true) -> "Possibile terminazione forzata (SIGKILL). Verifica le restrizioni batteria su Teslaudio e Termux e i log Android. Il codice non identifica da solo il Phantom Process Killer."
                         else -> "Il processo Termux/proot è terminato. Verifica eventuali restrizioni batteria su Teslaudio e Termux."

@@ -34,3 +34,59 @@ jobs:
               assert value in code, value
           print("Diagnostics present")
           PY
+
+      - name: Test isolated PulseAudio startup and cleanup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          python -m pip install -r server/requirements.txt
+          PYTHONPATH=server/backend python - <<'PY'
+          import asyncio
+          import tempfile
+          from pathlib import Path
+          import main
+
+          async def test():
+              with tempfile.TemporaryDirectory(prefix='ta-') as base:
+                  main.RUNTIME_DIR = base
+                  main.SOLOIST_KEY = 'test-key'
+                  fake = Path(base) / 'fake-soloist'
+                  fake.write_text('#!/bin/sh\nexec sleep 60\n')
+                  fake.chmod(0o700)
+                  main.SOLOIST_BINARY = str(fake)
+                  stale = Path(base) / 'pulse'
+                  stale.mkdir()
+                  (stale / 'pid').write_text('999999')
+                  previous = None
+                  for _ in range(2):
+                      rt = main.Runtime()
+                      try:
+                          await rt.start()
+                          current = rt.runtime_path
+                          assert current != previous
+                          assert 'soloist' in await rt.command('pactl', 'get-default-sink')
+                          assert (current / 'native').exists()
+                          previous = current
+                      finally:
+                          await rt.stop()
+                      assert not current.exists()
+                      assert rt.pulse.returncode is not None
+                  assert (stale / 'pid').exists()
+                  rt = main.Runtime()
+                  original = rt.run_process
+                  async def failing(*cmd, **kwargs):
+                      if cmd[0] == 'pulseaudio':
+                          return await original('sh', '-c', 'echo stale-pid-test >&2; exit 1', capture=True)
+                      return await original(*cmd, **kwargs)
+                  rt.run_process = failing
+                  try:
+                      await rt.start()
+                      raise AssertionError('Expected PulseAudio failure')
+                  except RuntimeError as exc:
+                      assert 'stale-pid-test' in str(exc), str(exc)
+                  finally:
+                      failed_path = rt.runtime_path
+                      await rt.stop()
+                  assert not failed_path.exists()
+          asyncio.run(test())
+          PY
